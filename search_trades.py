@@ -18,10 +18,10 @@ import argparse
 import sys
 from datetime import datetime, timezone
 
-from search_common import POSITIONS, embed_query, open_client, quote_literal
+from search_common import POSITIONS, embed_query, open_client, position_status, quote_literal
 
 FIELDS = ["member", "state", "company", "ticker", "sector",
-          "gain", "amount", "buys", "last_date", "realized", "generated_at"]
+          "gain", "amount", "buys", "last_date", "held", "realized", "generated_at"]
 
 
 def build_filter(sector=None, min_gain=None, max_gain=None,
@@ -35,7 +35,7 @@ def build_filter(sector=None, min_gain=None, max_gain=None,
     if max_gain is not None:
         clauses.append(f"gain <= {max_gain}")
     if held is True:
-        clauses.append("realized == False")
+        clauses.append("held == True")
     elif held is False:
         clauses.append("realized == True")
     if member:
@@ -57,11 +57,11 @@ def freshness(rows: list[dict]) -> str:
 
 def fmt(hit_entity: dict, score: float | None) -> str:
     e = hit_entity
-    held = "held" if not e["realized"] else "sold"
+    status = position_status(e["held"], e["realized"])
     lead = f"[{score:.3f}] " if score is not None else ""
     return (f"  {lead}{e['member']:24.24} {e['state']:5} "
             f"{e['company']:26.26} {e['sector']:20.20} "
-            f"${e['gain']:>11,.0f}  {e['buys']}x {held}")
+            f"${e['gain']:>11,.0f}  {e['buys']}x {status}")
 
 
 def run_top(client, args, flt):
@@ -96,9 +96,9 @@ def main() -> None:
     parser.add_argument("--member", help="substring match on member name")
     held = parser.add_mutually_exclusive_group()
     held.add_argument("--held", dest="held", action="store_true", default=None,
-                      help="only positions still held (unrealized)")
+                      help="only positions with shares still held, part-sold ones included")
     held.add_argument("--sold", dest="held", action="store_false",
-                      help="only realized/sold positions")
+                      help="only positions sold in whole or in part")
     parser.add_argument("-n", "--limit", type=int, default=5, help="max results (default 5)")
     parser.add_argument("--top", type=int, metavar="N",
                         help="skip the query; list the N biggest gainers by metadata sort")

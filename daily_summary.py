@@ -38,6 +38,7 @@ from house_disclosures import (
 from job_health import record_success
 from monitor_common import (
     DEFAULT_BASELINE_WINDOW_DAYS,
+    DIGEST_KEY,
     LEADERBOARD_PATH,
     PDF_GIVE_UP,
     STATE_DIR,
@@ -313,6 +314,19 @@ def main() -> None:
             record_success("daily_summary")
 
 
+def post(webhook_url: str, message: str, state, handled: frozenset | set = frozenset()) -> None:
+    """Post a digest, or exit. If nothing went out, state is left alone and the next run
+    retries the lot. If the first messages did, only the rest is kept for the next run."""
+    try:
+        send_discord_message(webhook_url, message)
+    except requests.RequestException as exc:
+        if exc.unsent:
+            state.seen |= handled
+            state.unsent[DIGEST_KEY] = exc.unsent
+            save_alert_state(STATE_PATH, state)
+        sys.exit(f"Failed to post the digest: {exc}")
+
+
 def run(args) -> None:
     if not LEADERBOARD_PATH.exists():
         sys.exit(f"Missing {LEADERBOARD_PATH} -- run build_leaderboard.py first")
@@ -367,6 +381,12 @@ def run(args) -> None:
             save_alert_state(STATE_PATH, state)
     if first_run:
         return
+
+    if DIGEST_KEY in state.unsent and not args.dry_run:
+        # Its filings are already marked seen, so finish it before starting another.
+        post(webhook_url, state.unsent.pop(DIGEST_KEY), state)
+        save_alert_state(STATE_PATH, state)
+        log("Posted the rest of the previous digest.")
 
     new_rows = [r for r in covered_rows if r["DocID"] not in state.seen]
     if not new_rows and not args.post_empty:
@@ -459,12 +479,7 @@ def run(args) -> None:
             f"{plural(included_count, 'new filing')}{tail}.{size_tail}")
         return
 
-    try:
-        send_discord_message(webhook_url, message)
-    except requests.RequestException as exc:
-        # Leave every DocID unseen so the next run retries rather than losing the day.
-        sys.exit(f"Failed to post the digest: {exc}")
-
+    post(webhook_url, message, state, silent_handled | included_ids)
     state.seen |= silent_handled | included_ids
     save_alert_state(STATE_PATH, state)
     log(f"Posted a digest covering {plural(included_count, 'new filing')}{tail} from the "

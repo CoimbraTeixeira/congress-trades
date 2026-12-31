@@ -173,7 +173,7 @@ because `C. Scott` and `Scott Scott` cannot be reconciled, and the district is w
 two same-surname members (Tim Moore NC14, Blake Moore UT01) apart. Merged, Greene is one
 member with 403 priced trades.
 
-Four archives is ~1,800 PTRs per rebuild rather than ~390 (8 MB of text), so extracted
+Four archives is ~2,000 PTRs per rebuild rather than ~390 (8 MB of text), so extracted
 PDF text is cached under `cache/ptr_text/<year>/<DocID>.txt` (gitignored). A filing never
 changes, so a warm rebuild re-downloads nothing but prices. A 404 — the Clerk publishes
 index rows slightly ahead of some PDFs — or a failed extraction is never cached, since
@@ -184,7 +184,7 @@ it every run would buy nothing. `--no-cache` forces the re-fetch.
 ## Paper filings
 
 About **one PTR in seven is a scan of a paper form**: every DocID starting `8` or `9`,
-247 of the 1,844 filings in the current window, from 28 members. The PDF is complete and
+268 of the 1,964 filings in the current window, from 29 members. The PDF is complete and
 published, but it is an image per page with no text layer, so `pdftotext` emits nothing
 but page breaks and no parser can see the trades. OCR is not a fix: the forms are
 checkbox grids, often reading "see attached" over dozens of pages of broker statements.
@@ -193,7 +193,7 @@ These used to be misreported twice. The monitors announced them as *"contents no
 published yet"*, retried hourly for a day, then alerted *"transactions could not be
 read"* — a day late, and described as a fault. The leaderboard counted them in
 `ptr_failures`, which hid that several of the House's busiest traders are missing
-entirely: Ro Khanna (45 scanned filings), Hal Rogers (43) and Michael McCaul (42) file
+entirely: Ro Khanna (47 scanned filings), Hal Rogers (46) and Michael McCaul (43) file
 almost only on paper and show zero trades.
 
 Now `scanned_page_count()` recognises a scan from its text (page breaks only), and:
@@ -217,8 +217,8 @@ description** (yfinance, cached in `ticker_meta.json`), embeds that with
 
 | Collection | Rows | Vector |
 | --- | --- | --- |
-| `tickers` | one per symbol (~500) | the company's business description |
-| `positions` | one per member+ticker (~730) | a copy of its ticker's vector |
+| `tickers` | one per symbol (~1,100) | the company's business description |
+| `positions` | one per member+ticker (~3,100) | a copy of its ticker's vector |
 
 Embedding the *business description* rather than a rendered sentence is the whole point.
 A sentence like "… invested in NVIDIA Corporation (NVDA), a Technology company …
@@ -253,6 +253,8 @@ and `INTC`/`MSFT` (0.75) outscore `NVDA`/`AMD` (0.74). Subtracting the corpus me
 that common component — unrelated pairs fall to ~0.00 while same-industry pairs hold
 0.25–0.46, which is what makes a threshold meaningful at all.
 
+A part-sold position matches both `--held` and `--sold`.
+
 `--sector`, `--min-gain`/`--max-gain`, `--held`/`--sold` and `--member` add scalar filters
 that run alongside the vector query, and results carry the index's own build date so a
 stale answer says so. **`--top` deliberately ignores the embedding:** ranking by dollar
@@ -273,6 +275,8 @@ The index is not only for the CLI. When it is present:
   `🧭 More Healthcare — MRNA sits alongside their existing TEM`, or
   `🧭 New direction — nothing in this member's 10 existing position(s) resembles XOM`.
   An exact-ticker lookup cannot answer this; it has no way to know `ENPH` relates to `FSLR`.
+  Only positions with shares still held count, and there is no line when the two tickers
+  share neither an industry nor a sector.
 
 Both are **optional context**. The alert paths never load the embedding model — they read
 vectors already in the store — and a missing, unbuilt or unreadable index costs them the
@@ -301,8 +305,8 @@ python3 daily_summary.py --post-empty              # post even on a quiet day
 
 **`--top 50` will usually cover fewer than 50 members.** Ranking by alpha or return needs
 a computable return, and many members are sell-only across the whole window — as of the
-last build, 125 members disclosed a tickered buy or sell in the three years, 79 have a
-computable return and 59 clear the leaderboard's `--min-invested`/`--min-trades`
+last build, 126 members disclosed a stock buy or sell in the three years, 76 have a
+computable return and 56 clear the leaderboard's `--min-invested`/`--min-trades`
 thresholds. The digest states the shortfall in its own header rather than quietly
 reporting on a smaller field. For a true 50, either use `--rank-by volume` (ranks by
 dollars traded, which every filer has) or lower the leaderboard thresholds.
@@ -386,7 +390,10 @@ Two things had to change for hourly polling to be safe:
   and the filing stays unseen, retried every run, until the PDF parses and the
   transactions go out as a second alert. A PDF still unreadable after `--pending-grace`
   hours (default 24) is genuinely broken and gets the "could not be read" alert, once.
-  `--pending-grace 0` restores the old single-alert behaviour.
+  `--pending-grace 0` skips the announcement and reports it as unreadable on first sighting.
+
+A long alert goes out as several Discord messages. If a later one fails, the unsent rest is
+kept in the state file (`unsent`) and the next run sends only that, not the whole alert again.
 
 The waiting set lives in the state file beside the seen-set (`{"seen": [...],
 "pending": {"<DocID>": "<first sighted>"}}`), which also reads the old bare-list and
@@ -413,7 +420,7 @@ re-baseline anyone who leaves and comes back — a growing all-time set would re
 returning member's entire absence in one burst.
 
 A daily rebuild over a three-year window only stays cheap because the extracted PDF text
-is cached (see *The three-year window*): the first run pulls ~1,800 PDFs, and after that
+is cached (see *The three-year window*): the first run pulls ~2,000 PDFs, and after that
 each run fetches only the filings that are new plus the price series.
 
 `build_search_index.py` is last in the chain because it reads `leaderboard.json`. It is
@@ -503,6 +510,12 @@ filer identity — the real Greene/Franklin/Dunn spelling variants collapse to o
 while two same-surname members in different districts stay apart — and the extracted-text
 cache, where a cached filing is not re-fetched and a 404 or an unreadable PDF is never
 cached, so a transient failure cannot become permanent.
+
+`tests/test_watchlist.py` covers who is watched: joining at the top N, staying through
+`--keep-rank`, and losing the slot after a year without filing. `tests/test_job_health.py`
+covers the overdue-job warning: one message per outage, retried if it fails to send, and
+sent even by a monitor that crashes on every run. `tests/test_search.py` covers the search
+index's rows, themes and filters without needing the embedding stack.
 
 ## CI and merging
 

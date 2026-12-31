@@ -23,6 +23,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import congress_monitor  # noqa: E402
+import daily_summary  # noqa: E402
 import house_disclosures  # noqa: E402
 import watchlist_monitor  # noqa: E402
 from house_disclosures import (  # noqa: E402
@@ -97,6 +98,9 @@ class PdfWaitActionTest(unittest.TestCase):
         # --pending-grace 0 restores the old behaviour for anyone who wants it.
         pending = {"20034963": self.NOW.isoformat()}
         self.assertEqual(pdf_wait_action("20034963", pending, self.NOW, 0), PDF_GIVE_UP)
+
+    def test_zero_grace_never_announces_first(self):
+        self.assertEqual(pdf_wait_action("20034963", {}, self.NOW, 0), PDF_GIVE_UP)
 
     def test_an_unreadable_timestamp_does_not_strand_the_filing(self):
         # A state file written by hand, or by a build that stored something else: the
@@ -200,7 +204,7 @@ class ScannedFilingTest(unittest.TestCase):
                                       return_value="https://hook"), \
                     mock.patch.object(congress_monitor, "load_top_performers",
                                       return_value={}), \
-                    mock.patch.object(congress_monitor, "send_discord_message",
+                    mock.patch.object(monitor_common, "send_discord_message",
                                       side_effect=lambda url, text: sent.append(text)):
                 congress_monitor.run(args)
             state = load_alert_state(state_path)
@@ -552,8 +556,9 @@ class BadFilingIsolationTest(unittest.TestCase):
                     module, STATE_PATH=state_path, build_message=build,
                     fetch_index_years=lambda *a: rows, fetch_ptr_text=lambda *a: "text",
                     parse_transactions=lambda text: [buy],
-                    load_webhook_url=lambda: "https://hook",
-                    send_discord_message=lambda url, text: sent.append(text)), \
+                    load_webhook_url=lambda: "https://hook"), \
+                    mock.patch.object(monitor_common, "send_discord_message",
+                                      lambda url, text: sent.append(text)), \
                     mock.patch.multiple(module, **(
                         {"WATCHLIST_PATH": watchlist, "ThemeIndex": lambda: None}
                         if module is watchlist_monitor
@@ -673,6 +678,70 @@ class FormatAmountTest(unittest.TestCase):
     def test_unparseable_amount_is_passed_through_not_guessed(self):
         self.assertEqual(format_amount("see attachment"), "see attachment")
         self.assertEqual(format_amount(""), "amount not disclosed")
+
+
+class CompactDollarsTest(unittest.TestCase):
+    def test_totals_are_rounded_and_roll_over_to_the_next_unit(self):
+        for value, expected in ((1_234_567.89, "$1.2M"), (37_225_015.5, "$37.2M"),
+                                (999_700, "$1M"), (999_499, "$999k"), (1_000_001, "$1M"),
+                                (32_500.5, "$33k"), (950, "$950")):
+            self.assertEqual(monitor_common.compact_dollars(value), expected)
+
+
+class PartialDeliveryTest(unittest.TestCase):
+    """A long alert is several posts. When a later one failed, the retry used to repeat
+    the ones already in the channel, every hour until it got through."""
+
+    PARTS = [c * 1500 for c in "abc"]
+    ARGS = mock.Mock(dry_run=False, verbose=False)
+
+    def attempt(self, call, fail_at=None):
+        """Run `call`, with the post number `fail_at` failing; return what got through."""
+        posted = []
+
+        def post(url, json=None, timeout=None):
+            if len(posted) == fail_at:
+                raise requests.ConnectionError("down")
+            posted.append(json["content"])
+            return FakeResponse()
+        with mock.patch.object(monitor_common.requests, "post", post):
+            try:
+                result = call()
+            except SystemExit:
+                result = "exit"
+        return posted, result
+
+    def deliver(self, state, fail_at=None):
+        return self.attempt(lambda: monitor_common.deliver_alert(
+            lambda: "\n".join(self.PARTS), "1", "https://hook", self.ARGS, state,
+            lambda: None), fail_at)
+
+    def test_retry_sends_only_what_is_missing(self):
+        state = AlertState()
+        self.assertEqual(self.deliver(state, fail_at=1), (self.PARTS[:1], False))
+        self.assertEqual(self.deliver(state, fail_at=1), (self.PARTS[1:2], False))
+        self.assertEqual(self.deliver(state), (self.PARTS[2:], True))
+        self.assertEqual(state.unsent, {})
+
+    def test_nothing_sent_means_a_full_retry(self):
+        state = AlertState()
+        self.assertEqual(self.deliver(state, fail_at=0), ([], False))
+        self.assertEqual(state.unsent, {})
+
+    def test_digest_keeps_its_rest_and_marks_its_filings_seen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            with mock.patch.object(daily_summary, "STATE_PATH", path):
+                message = "\n".join(self.PARTS)
+                self.assertEqual(self.attempt(lambda: daily_summary.post(
+                    "https://hook", message, AlertState(), {"1"}), 0), ([], "exit"))
+                self.assertFalse(path.exists())
+                self.assertEqual(self.attempt(lambda: daily_summary.post(
+                    "https://hook", message, AlertState(), {"1"}), 1),
+                    (self.PARTS[:1], "exit"))
+            state = load_alert_state(path)
+        self.assertEqual(state.seen, {"1"})
+        self.assertEqual(state.unsent, {"digest": "\n".join(self.PARTS[1:])})
 
 
 class FormatOwnerTest(unittest.TestCase):

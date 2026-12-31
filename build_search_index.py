@@ -20,7 +20,7 @@ compress into a narrow band, and the dollar figures are exactly what a text embe
 cannot represent. Embedding the company's *business description* instead means "clean
 energy" retrieves Enphase for what it does, while the dollar figures stay scalar columns
 for `--min-gain` to filter on. It also cuts the embedding work to one vector per symbol
-(~500) rather than one per member+ticker pair (~730).
+(~1,100) rather than one per member+ticker pair (~3,100).
 
 Numeric superlatives ("biggest winning trade") are still not a vector-search problem --
 use `search_trades.py --top` for those.
@@ -40,7 +40,7 @@ from house_disclosures import parse_date
 from job_health import record_success
 from monitor_common import LEADERBOARD_PATH, display_name
 from search_common import (EMBED_DIM, INDEX_PATH, META_PATH, METRIC, POSITIONS, TICKERS,
-                           embed_documents, open_client, truncate_bytes)
+                           embed_documents, open_client, position_status, truncate_bytes)
 
 FETCH_WORKERS = 8
 INSERT_BATCH = 500
@@ -148,7 +148,8 @@ def build_position_rows(members: list[dict], tmeta: dict, generated_at: int) -> 
     """Collapse each member's repeat buys of a ticker into one position, carrying the
     scalar fields used for filtering and sorting plus a human-readable summary line."""
     agg: dict[tuple, dict] = defaultdict(
-        lambda: {"amount": 0.0, "gain": 0.0, "buys": 0, "dates": [], "realized": False})
+        lambda: {"amount": 0.0, "gain": 0.0, "buys": 0, "dates": [],
+                 "held": False, "realized": False})
     ident: dict[tuple, tuple[str, str]] = {}
     for m in members:
         for t in m.get("trade_detail", []):
@@ -163,6 +164,8 @@ def build_position_rows(members: list[dict], tmeta: dict, generated_at: int) -> 
                 a["dates"].append(d)
             if t["type"] == "realized":
                 a["realized"] = True
+            else:
+                a["held"] = True
             ident[key] = (display_name(m), m["state_dist"])
 
     rows = []
@@ -170,7 +173,7 @@ def build_position_rows(members: list[dict], tmeta: dict, generated_at: int) -> 
         info = ticker_meta_or_default(tmeta, tk)
         name, state = ident[(member, tk)]
         last = max(a["dates"]) if a["dates"] else ""
-        status = "realized/sold" if a["realized"] else "still held (unrealized)"
+        status = position_status(a["held"], a["realized"])
         text = (f"{name} ({state}) invested in {info['name']} ({tk}), "
                 f"a {info['sector']} company in {info['industry']}. "
                 f"{a['buys']} trade(s), about ${a['amount']:.0f} total invested, "
@@ -186,6 +189,7 @@ def build_position_rows(members: list[dict], tmeta: dict, generated_at: int) -> 
             "buys": a["buys"],
             "amount": round(a["amount"], 2),
             "gain": round(a["gain"], 2),
+            "held": a["held"],
             "realized": a["realized"],
             "last_date": last,
             "last_ts": int(datetime.strptime(last, "%Y-%m-%d")
@@ -233,7 +237,8 @@ def create_collections(client) -> None:
     p.add_field("buys", DataType.INT64)
     p.add_field("amount", DataType.FLOAT)
     p.add_field("gain", DataType.FLOAT)
-    p.add_field("realized", DataType.BOOL)
+    p.add_field("held", DataType.BOOL)      # some shares still open
+    p.add_field("realized", DataType.BOOL)  # some shares sold; both when part sold
     p.add_field("last_date", DataType.VARCHAR, max_length=16)
     p.add_field("last_ts", DataType.INT64)
     p.add_field("generated_at", DataType.INT64)
