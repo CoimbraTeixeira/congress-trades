@@ -365,7 +365,9 @@ class CollectTransactionsTest(unittest.TestCase):
 class LeaderboardOutputTest(unittest.TestCase):
     def test_every_filer_is_emitted_and_non_equity_volume_is_preserved(self):
         rows = [
-            {"Year": "2026", "DocID": "1", "FilingType": "P",
+            {"Year": "2026", "DocID": "1", "FilingType": "P", "FilingDate": "9/30/2026",
+             "Last": "Seller", "First": "Sam", "StateDst": "XX01"},
+            {"Year": "2026", "DocID": "3", "FilingType": "P", "FilingDate": "10/7/2026",
              "Last": "Seller", "First": "Sam", "StateDst": "XX01"},
             {"Year": "2026", "DocID": "2", "FilingType": "P",
              "Last": "Empty", "First": "Eve", "StateDst": "XX02"},
@@ -401,6 +403,9 @@ class LeaderboardOutputTest(unittest.TestCase):
         self.assertEqual(members["Eve Empty"]["total_trades"], 0)
         self.assertEqual(members["Eve Empty"]["scanned_filings"], 3)
         self.assertEqual(members["Sam Seller"]["scanned_filings"], 0)
+        # The latest by date, not by index order or by string: "9/..." sorts after "10/...".
+        self.assertEqual(members["Sam Seller"]["last_filed"], "2026-10-07")
+        self.assertIsNone(members["Eve Empty"]["last_filed"])
         self.assertEqual(payload["totals"]["ptr_failures"], 1)
         self.assertEqual(payload["totals"]["scanned_ptrs"], 3)
         self.assertGreater(

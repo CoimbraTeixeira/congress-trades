@@ -422,6 +422,12 @@ def main() -> None:
             "last": r.get("Last", "").strip(),
             "state_dist": r.get("StateDst", "?"),
         })
+    last_filed: dict[tuple, datetime] = {}
+    for r in ptr_rows:
+        filed = parse_date(r.get("FilingDate", ""))
+        if filed:
+            key = member_key(r)
+            last_filed[key] = max(filed, last_filed.get(key, filed))
     by_member, parsed_lines, failed_ptrs, scanned_by_member = collect_transactions(
         ptr_rows, args.verbose, use_cache=not args.no_cache
     )
@@ -474,6 +480,9 @@ def main() -> None:
             "first": member["first"],
             "last": member["last"],
             "state_dist": member["state_dist"],
+            # Newest PTR of any kind, scans included: whether this member still files.
+            "last_filed": (last_filed[key].date().isoformat()
+                           if key in last_filed else None),
         }
         entry.update(score_member(tradeable.get(key, []), prices))
         entry.update(activity_metrics(activity.get(key, [])))

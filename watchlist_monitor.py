@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daily check: did anyone on the top-10 watchlist (watchlist.json) file a new
+"""Daily check: did anyone on the watchlist (watchlist.json) file a new
 PTR containing a Purchase? Alerts fast on buys specifically, separate from the
 general congress_monitor.py (which alerts on every new PTR, any type)."""
 
