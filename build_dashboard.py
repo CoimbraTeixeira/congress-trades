@@ -251,8 +251,9 @@ function renderHeader() {
           metric here: a raw return says nothing on its own, since +9% in a year the index
           returned +15% is underperformance.</li>
       <li>${esc(TOTALS.tradeable_lines ?? 0)} of ${esc(TOTALS.transaction_lines ?? 0)}
-          disclosed trade lines resolved to an equity ticker; the rest (treasuries, municipal
-          bonds, funds, crypto) count toward activity but not toward gain estimates.</li>
+          disclosed trade lines are scored as stock; the rest are options,
+          treasuries, municipal bonds, funds, crypto, or trades outside the window, and are
+          in no gain estimate.</li>
       <li>Members are <strong>ranked</strong> only with at least ${esc(DATA.min_trades)} priced
           trades and ${esc(minInvested)} estimated cost basis — otherwise one lucky trade
           tops the board. Unranked members are shown greyed in the table.</li>

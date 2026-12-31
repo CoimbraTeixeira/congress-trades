@@ -211,6 +211,15 @@ def is_equity_transaction(txn: dict) -> bool:
     return asset_type in EQUITY_ASSET_TYPES
 
 
+def is_scorable_stock(txn: dict) -> bool:
+    """True if a transaction's return can be read off its ticker's share price.
+
+    Narrower than is_equity_transaction, which decides what is worth an alert. An option
+    is, but its disclosed amount is a premium and its value does not track the share
+    price one for one: scoring it as shares misstates a call and gets a put backwards."""
+    return is_equity_transaction(txn) and txn.get("asset_type") != "OP"
+
+
 def equity_transactions(transactions: list[dict]) -> list[dict]:
     """The stock trades in a filing. Members hold Treasuries, municipal bonds and target
     date funds in volume, and those rows drown the equity trades that are the point of
