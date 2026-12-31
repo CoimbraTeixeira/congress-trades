@@ -335,7 +335,7 @@ def run(args) -> None:
     webhook_url = None if args.dry_run else load_webhook_url()
     now = datetime.now(timezone.utc)
 
-    rows = fetch_index_years(index_years(now))
+    rows = fetch_index_years(index_years(now), now)
     covered_rows = sorted(
         (r for r in rows
          if r.get("FilingType") == PTR_FILING_TYPE and member_key(r) in covered_by_key),

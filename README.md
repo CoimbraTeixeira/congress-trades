@@ -326,7 +326,8 @@ instead of re-alerting on everything.
 Both monitors read the previous year's index as well as the current one for the first
 60 days of a new year. Each year is a separate archive, so a PTR filed on Dec 30 stays
 in the old one and a monitor reading only `datetime.now().year` goes blind to it the
-moment the calendar rolls over.
+moment the calendar rolls over. The new year's archive returns 404 until the Clerk creates
+it; during those 60 days that is read as "no filings yet" rather than as a failure.
 
 ## Why an alert might not fire
 

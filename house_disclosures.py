@@ -288,12 +288,26 @@ def performance_index_years(now: datetime,
     return list(range(now.year, start.year - 1, -1))
 
 
-def fetch_index_years(years: list[int]) -> list[dict]:
-    """Merge several years of index rows, first occurrence of a DocID winning."""
+def fetch_index_years(years: list[int], now: datetime) -> list[dict]:
+    """Merge several years of index rows, first occurrence of a DocID winning.
+
+    The Clerk does not create a year's archive until some time into that year, so early
+    on a 404 for the current year means "nothing filed yet" and the previous year is
+    still read. Any other failure, or a 404 once the overlap has passed, still raises:
+    an archive that should exist and doesn't must not look like a quiet day."""
+    early = now.timetuple().tm_yday <= INDEX_OVERLAP_DAYS
     rows: list[dict] = []
     seen: set[str] = set()
     for year in years:
-        for row in fetch_index(year):
+        try:
+            index = fetch_index(year)
+        except requests.HTTPError as exc:
+            if not (early and year == now.year and exc.response.status_code == 404):
+                raise
+            print(f"warning: the {year} index is not published yet; continuing without it",
+                  file=sys.stderr)
+            continue
+        for row in index:
             doc_id = row.get("DocID", "")
             if doc_id and doc_id not in seen:
                 seen.add(doc_id)

@@ -22,6 +22,8 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import congress_monitor  # noqa: E402
+import house_disclosures  # noqa: E402
+import watchlist_monitor  # noqa: E402
 from house_disclosures import (  # noqa: E402
     equity_transactions,
     filing_sort_key,
@@ -57,7 +59,13 @@ from monitor_common import (  # noqa: E402
     top_performer_line,
     top_performers_by_key,
 )
-from watchlist_monitor import build_message, build_scanned_message, collapse_buys  # noqa: E402
+from search_common import ThemeIndex  # noqa: E402
+from watchlist_monitor import (  # noqa: E402
+    build_message,
+    build_scanned_message,
+    collapse_buys,
+    theme_note,
+)
 from daily_summary import (  # noqa: E402
     build_digest,
     build_digest_batch,
@@ -474,6 +482,91 @@ class IndexYearsTest(unittest.TestCase):
 
     def test_previous_year_drops_out_after_the_overlap(self):
         self.assertEqual(index_years(datetime(2026, 6, 1, tzinfo=timezone.utc)), [2026])
+
+
+class FetchIndexYearsTest(unittest.TestCase):
+    """2027FD.zip was still a 404 the day before every job started asking for it."""
+
+    JAN_1 = datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+    def fetch(self, failing_year, status, now):
+        def fetch_index(year):
+            if year == failing_year:
+                response = requests.Response()
+                response.status_code = status
+                raise requests.HTTPError(response=response)
+            return [{"DocID": f"{year}-1"}]
+        with mock.patch.object(house_disclosures, "fetch_index", side_effect=fetch_index):
+            return house_disclosures.fetch_index_years([2027, 2026], now)
+
+    def test_unpublished_new_year_still_reads_the_previous_one(self):
+        self.assertEqual(self.fetch(2027, 404, self.JAN_1), [{"DocID": "2026-1"}])
+
+    def test_other_failures_still_raise(self):
+        june = datetime(2027, 6, 1, tzinfo=timezone.utc)
+        for year, status, now in ((2026, 404, self.JAN_1), (2027, 503, self.JAN_1),
+                                  (2027, 404, june)):
+            with self.subTest(year=year, status=status, now=now), \
+                    self.assertRaises(requests.HTTPError):
+                self.fetch(year, status, now)
+
+
+class ThemeNoteTest(unittest.TestCase):
+    def test_similar_tickers_with_no_shared_label_get_no_note(self):
+        index = ThemeIndex.__new__(ThemeIndex)
+        index.available = True
+        index._meta = {
+            "NVDA": {"industry": "Semiconductors", "sector": "Technology"},
+            "GOOGL": {"industry": "Internet Content", "sector": "Communication Services"},
+        }
+        index._vec = {"NVDA": [1.0, 0.0], "GOOGL": [1.0, 0.0]}
+        index.holdings = lambda member: ["GOOGL"]
+        self.assertIsNone(theme_note(index, {"member": "X"}, [{"ticker": "NVDA"}]))
+
+
+class BadFilingIsolationTest(unittest.TestCase):
+    """One filing that crashed while rendering held up every later alert for a day."""
+
+    def check(self, module):
+        rows = [{"DocID": doc, "FilingType": "P", "Year": "2026", "FilingDate": "10/7/2026",
+                 "Prefix": "Hon.", "First": "A", "Last": "Doe", "StateDst": "XX01"}
+                for doc in ("1", "2")]
+        buy = {"type": "Purchase", "asset_type": "ST", "ticker": "NVDA"}
+        args = mock.Mock(dry_run=False, verbose=False, max_alerts=25, pending_grace=24,
+                         all_assets=False, baseline_window=7)
+
+        def build(*call_args):
+            row = next(a for a in call_args if isinstance(a, dict) and "DocID" in a)
+            if row["DocID"] == "1":
+                raise AttributeError("boom")
+            return "alert 2"
+
+        sent = []
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "seen.json"
+            save_alert_state(state_path, AlertState(members={("doe", "XX01")}))
+            watchlist = Path(directory) / "watchlist.json"
+            watchlist.write_text(json.dumps({"members": [{"member_key": ["doe", "XX01"]}]}))
+            with mock.patch.multiple(
+                    module, STATE_PATH=state_path, build_message=build,
+                    fetch_index_years=lambda *a: rows, fetch_ptr_text=lambda *a: "text",
+                    parse_transactions=lambda text: [buy],
+                    load_webhook_url=lambda: "https://hook",
+                    send_discord_message=lambda url, text: sent.append(text)), \
+                    mock.patch.multiple(module, **(
+                        {"WATCHLIST_PATH": watchlist, "ThemeIndex": lambda: None}
+                        if module is watchlist_monitor
+                        else {"load_top_performers": dict})):
+                module.run(args)
+            seen = load_alert_state(state_path).seen
+        self.assertEqual(sent, ["alert 2"])
+        self.assertEqual(seen, {"2"})  # the bad one is retried, not swallowed
+
+    def test_congress_monitor(self):
+        self.check(congress_monitor)
+
+    def test_watchlist_monitor(self):
+        self.check(watchlist_monitor)
 
 
 class FilingSortKeyTest(unittest.TestCase):
