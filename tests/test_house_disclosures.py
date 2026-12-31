@@ -256,8 +256,20 @@ class AmendmentTest(unittest.TestCase):
         self.assertEqual(len(apply_amendments([[far[0]], [far[1]]])), 2)
         near = [self.row(date="06/02/2025"), self.row(date="06/04/2025")]
         self.assertEqual(len(apply_amendments([near, [self.row(status="Amended")]])), 3)
+
+    def test_a_corrected_ticker_replaces_only_an_unmistakable_original(self):
+        fixed = self.row("MCK", status="Amended")
+        other = self.row("AAPL", amount="$15,001 - $50,000")
+        self.assertEqual(apply_amendments([[self.row("MKC"), other], [fixed]]),
+                         [other, fixed])
+        # Two trades it could be correcting: keep both rather than guess.
         self.assertEqual(len(apply_amendments(
-            [[self.row()], [self.row("OTHER", status="Amended")]])), 2)
+            [[self.row("MKC"), self.row("AAPL")], [fixed]])), 3)
+
+    def test_a_deletion_never_removes_another_asset(self):
+        self.assertEqual(apply_amendments([[self.row("MKC")],
+                                           [self.row("MCK", status="Deleted")]]),
+                         [self.row("MKC")])
 
     def test_status_is_read_from_the_sub_field_under_each_row(self):
         text = """

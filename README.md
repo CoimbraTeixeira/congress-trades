@@ -183,7 +183,8 @@ new one. A nickname in only one of the two filings defeats the match.
 An `Amended` row replaces the trade it corrects, and a `Deleted` one removes it. The original
 is recognised by its asset, with the date, direction, amount or owner allowed to differ. If
 no original is found (it was on paper, or predates the archives), the amended row is kept.
-An amendment that changes the asset itself cannot be matched, so both rows count. Alerts tag
+A corrected asset (`MKC` to `MCK`) is matched only when exactly one earlier trade agrees on
+date, direction and amount; otherwise both rows count. Alerts tag
 these rows `✏️ amended` or `❌ deleted from an earlier report`, and a deleted purchase never
 triggers a watchlist alert.
 

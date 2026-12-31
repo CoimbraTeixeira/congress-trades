@@ -348,7 +348,11 @@ def _amended_original(row: dict, earlier: list[dict]) -> dict | None:
     The row carries the original's transaction ID, but originals are printed without
     one, so it has to be recognised: the same asset, with the date, the direction or
     nothing else changed. A changed date must point at exactly one trade and be a small
-    correction or a wrong year, otherwise it is as likely to be a different trade."""
+    correction or a wrong year, otherwise it is as likely to be a different trade.
+
+    Failing that, an Amended row may correct the asset itself (MKC to MCK), which needs
+    exactly one trade agreeing on everything else. A Deleted row corrects nothing, so it
+    never removes a trade in another asset."""
     def asset(t: dict) -> str:
         return t.get("ticker") or clean_asset_name(t["asset"])
 
@@ -364,7 +368,11 @@ def _amended_original(row: dict, earlier: list[dict]) -> dict | None:
              and date and (was := parse_date(t["txn_date"]))
              and (abs((was - date).days) <= AMENDED_DATE_SLACK_DAYS
                   or (was.month, was.day) == (date.month, date.day))]
-    return moved[0] if len(moved) == 1 else None
+    if moved or row["status"] != "Amended":
+        return moved[0] if len(moved) == 1 else None
+    renamed = [t for t in earlier if (t["type"], t["txn_date"], t["amount"])
+               == (row["type"], row["txn_date"], row["amount"])]
+    return renamed[0] if len(renamed) == 1 else None
 
 
 def apply_amendments(filings: list[list[dict]]) -> list[dict]:
