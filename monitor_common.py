@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -120,11 +121,14 @@ class AlertState:
     they publish instead of the alert being spent on the gap. `members` is the watched
     set as of the last run -- what stops a watchlist rotation from replaying a newly
     promoted member's back catalogue (unused by congress_monitor, which watches everyone).
+    `unsent` is the rest of any alert that Discord accepted only the first messages of,
+    keyed by DocID (DIGEST_KEY for the digest), so a retry does not repeat them.
     """
 
     seen: set[str] = field(default_factory=set)
     pending: dict[str, str] = field(default_factory=dict)
     members: set[tuple] = field(default_factory=set)
+    unsent: dict[str, str] = field(default_factory=dict)
 
 
 def _quarantine_state(path: Path, exc: Exception) -> None:
@@ -154,6 +158,7 @@ def load_alert_state(path: Path) -> AlertState:
         seen = raw.get("seen", [])
         pending = raw.get("pending", {})
         members = raw.get("baselined_members", [])
+        unsent = raw.get("unsent", {})
         if not isinstance(seen, list) or not all(isinstance(doc_id, str) for doc_id in seen):
             raise ValueError("'seen' must be an array of DocID strings")
         if not isinstance(pending, dict) or not all(
@@ -161,6 +166,10 @@ def load_alert_state(path: Path) -> AlertState:
             for doc_id, stamp in pending.items()
         ):
             raise ValueError("'pending' must map DocID strings to timestamp strings")
+        if not isinstance(unsent, dict) or not all(
+            isinstance(text, str) for text in unsent.values()
+        ):
+            raise ValueError("'unsent' must map DocID strings to message text")
         if not isinstance(members, list) or not all(
             isinstance(member, list)
             and len(member) == 2
@@ -172,6 +181,7 @@ def load_alert_state(path: Path) -> AlertState:
             seen=set(seen),
             pending=dict(pending),
             members={tuple(member) for member in members},
+            unsent=dict(unsent),
         )
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         _quarantine_state(path, exc)
@@ -184,6 +194,7 @@ def save_alert_state(path: Path, state: AlertState) -> None:
         "seen": sorted(state.seen),
         "pending": {k: state.pending[k] for k in sorted(state.pending)},
         "baselined_members": sorted(list(m) for m in state.members),
+        "unsent": state.unsent,
     })
 
 
@@ -236,6 +247,8 @@ def pdf_wait_action(doc_id: str, pending: dict[str, str], now: datetime,
     follow when they appear. A PDF still unreadable after the grace period is genuinely
     broken, and that gets said once rather than retried forever.
     """
+    if grace_hours <= 0:
+        return PDF_GIVE_UP
     first_seen = parse_iso(pending.get(doc_id))
     if first_seen is None:
         return PDF_ANNOUNCE if doc_id not in pending else PDF_GIVE_UP
@@ -446,8 +459,8 @@ def top_performer_line(member: dict) -> str:
 
 
 def compact_dollars(value: float) -> str:
-    if value >= 1_000_000:
-        return f"${value / 1_000_000:g}M"
+    if value >= 999_500:  # would round to $1000k
+        return f"${round(value / 1_000_000, 1):g}M"
     if value >= 1_000:
         return f"${round(value / 1_000):g}k"
     return f"${value:,.0f}"
@@ -580,6 +593,10 @@ def _post_chunk(webhook_url: str, content: str) -> None:
         time.sleep(min(max(wait, 0.0), MAX_RETRY_SLEEP))
 
 
+# Where the digest keeps its unsent rest; the per-filing monitors use the DocID.
+DIGEST_KEY = "digest"
+
+
 def redact_webhook(text: str) -> str:
     """The webhook URL is a bearer credential, and requests puts the URL of a failed
     request (or just its path, on a connection error) into the exception text."""
@@ -593,12 +610,44 @@ def send_discord_message(webhook_url: str, text: str) -> None:
     them can generate an over-limit message given a filing with enough transactions.
 
     A failure raises the same exception type with the webhook redacted, and `from None`
-    keeps the original out of any traceback, so no caller can log the credential."""
-    try:
-        for chunk in split_message(text):
+    keeps the original out of any traceback, so no caller can log the credential. Its
+    `unsent` is the text still to send if earlier messages went out, else "" """
+    chunks = split_message(text)
+    for i, chunk in enumerate(chunks):
+        try:
             _post_chunk(webhook_url, chunk)
+        except requests.RequestException as exc:
+            failure = type(exc)(redact_webhook(str(exc)), response=exc.response)
+            failure.unsent = "\n".join(chunks[i:]) if i else ""
+            raise failure from None
+
+
+def deliver_alert(build, doc_id: str, webhook_url: str | None, args,
+                  state: AlertState, persist) -> bool:
+    """Build and post one filing's alert. False means the caller must not record the
+    filing as handled -- a delivery that failed has to be retried, not swallowed."""
+    try:
+        message = state.unsent.get(doc_id) or build()
+    except Exception:
+        # One filing that cannot be rendered must not stop the ones queued behind it.
+        print(f"Failed to build the alert for {doc_id}; will retry next run:", file=sys.stderr)
+        traceback.print_exc()
+        return False
+    if args.verbose or args.dry_run:
+        print(message)
+        print("---")
+    if args.dry_run:
+        return True
+    try:
+        send_discord_message(webhook_url, message)
     except requests.RequestException as exc:
-        raise type(exc)(redact_webhook(str(exc)), response=exc.response) from None
+        print(f"Failed to send Discord message for {doc_id}: {exc}", file=sys.stderr)
+        if exc.unsent:
+            state.unsent[doc_id] = exc.unsent
+            persist()
+        return False
+    state.unsent.pop(doc_id, None)
+    return True
 
 
 def seed_baseline(path: Path, doc_ids: set[str], label: str) -> None:

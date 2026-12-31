@@ -103,19 +103,22 @@ class BuildPositionRows(unittest.TestCase):
             trade("NVDA", "unrealized", "01/10/2026", 1000.0, 500.0),
             trade("NVDA", "realized", "03/15/2026", 2000.0, -100.0),
             trade("ZZZZ", "unrealized", "bad-date", 50.0, 0.0),
+            trade("SOLD", "realized", "03/15/2026", 50.0, 0.0),
         ], first="Jane", last="Doe")]
         self.rows = {r["ticker"]: r for r in build_position_rows(members, TMETA, 99)}
 
     def test_repeat_buys_collapse_into_one_position(self):
-        self.assertEqual(set(self.rows), {"NVDA", "ZZZZ"})
+        self.assertEqual(set(self.rows), {"NVDA", "ZZZZ", "SOLD"})
         nvda = self.rows["NVDA"]
         self.assertEqual(nvda["buys"], 2)
         self.assertEqual(nvda["amount"], 3000.0)
         self.assertEqual(nvda["gain"], 400.0)
 
-    def test_realized_when_any_leg_is_realized(self):
-        self.assertTrue(self.rows["NVDA"]["realized"])
-        self.assertFalse(self.rows["ZZZZ"]["realized"])
+    def test_part_sold_position_is_both_held_and_realized(self):
+        flags = {t: (r["held"], r["realized"]) for t, r in self.rows.items()}
+        self.assertEqual(flags, {"NVDA": (True, True), "ZZZZ": (True, False),
+                                 "SOLD": (False, True)})
+        self.assertIn("part sold", self.rows["NVDA"]["text"])
 
     def test_member_matches_the_display_spelling_used_for_lookups(self):
         # watchlist_monitor finds a member's holdings by this exact string; if the two
@@ -185,8 +188,8 @@ class BuildFilter(unittest.TestCase):
     def test_empty_when_no_facets(self):
         self.assertEqual(build_filter(), "")
 
-    def test_held_toggles_realized(self):
-        self.assertEqual(build_filter(held=True), "realized == False")
+    def test_held_and_sold_both_match_a_part_sold_position(self):
+        self.assertEqual(build_filter(held=True), "held == True")
         self.assertEqual(build_filter(held=False), "realized == True")
 
     def test_every_facet_contributes_a_clause(self):

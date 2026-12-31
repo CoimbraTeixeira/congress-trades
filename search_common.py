@@ -92,6 +92,13 @@ def quote_literal(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def position_status(held: bool, realized: bool) -> str:
+    """A position is held, sold, or both when only part of it was sold."""
+    if held and realized:
+        return "part sold"
+    return "held" if held else "sold"
+
+
 def truncate_bytes(text: str, max_bytes: int) -> str:
     """Cut `text` to fit `max_bytes` of UTF-8, never splitting a character.
 
@@ -186,7 +193,7 @@ class ThemeIndex:
         self._vec = dict(zip(order, shifted / norms))
 
     def holdings(self, member: str) -> list[str]:
-        """Every ticker this member already holds, per the indexed positions.
+        """Every ticker this member still holds shares of, per the indexed positions.
 
         `member` must be the `display_name()` spelling, which is what the index stores.
         """
@@ -194,7 +201,7 @@ class ThemeIndex:
             return []
         try:
             rows = self._client.query(
-                POSITIONS, filter=f"member == {quote_literal(member)}",
+                POSITIONS, filter=f"member == {quote_literal(member)} && held == True",
                 output_fields=["ticker"], limit=4096)
         except Exception:
             return []

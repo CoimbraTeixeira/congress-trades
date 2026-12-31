@@ -3,10 +3,7 @@
 
 import argparse
 import sys
-import traceback
 from datetime import datetime, timezone
-
-import requests
 
 from house_disclosures import (
     PDF_URL_TMPL,
@@ -30,6 +27,7 @@ from monitor_common import (
     STATE_DIR,
     add_common_args,
     any_late,
+    deliver_alert,
     escape_markdown,
     format_transaction,
     load_alert_state,
@@ -42,7 +40,6 @@ from monitor_common import (
     save_alert_state,
     scanned_note,
     seed_baseline,
-    send_discord_message,
     top_performer_line,
 )
 
@@ -203,8 +200,8 @@ def run(args) -> None:
 
         pages = scanned_page_count(pdf_text)
         if pages:
-            if not deliver(lambda: build_scanned_message(row, pages, top),
-                           doc_id, webhook_url, args):
+            if not deliver_alert(lambda: build_scanned_message(row, pages, top),
+                                 doc_id, webhook_url, args, state, persist):
                 continue
             scanned += 1
             state.pending.pop(doc_id, None)
@@ -220,9 +217,9 @@ def run(args) -> None:
                     print(f"{doc_id}: PDF still unreadable, announced "
                           f"{state.pending[doc_id]} — waiting")
                 continue
-            if not deliver(lambda: build_landed_message(row, top) if action == PDF_ANNOUNCE
-                           else build_message(row, [], top),
-                           doc_id, webhook_url, args):
+            if not deliver_alert(lambda: build_landed_message(row, top) if action == PDF_ANNOUNCE
+                                 else build_message(row, [], top),
+                                 doc_id, webhook_url, args, state, persist):
                 continue
             if action == PDF_ANNOUNCE:
                 announced += 1
@@ -250,7 +247,8 @@ def run(args) -> None:
             persist()
             continue
 
-        if not deliver(lambda: build_message(row, alertable, top), doc_id, webhook_url, args):
+        if not deliver_alert(lambda: build_message(row, alertable, top),
+                             doc_id, webhook_url, args, state, persist):
             continue
         sent += 1
         state.seen.add(doc_id)
@@ -263,29 +261,6 @@ def run(args) -> None:
         + (f" {skipped} had no stock transactions." if skipped else "")
         + (f" {scanned} scanned paper filing(s) linked without contents." if scanned else "")
         + (f" {backlog} deferred." if backlog else ""))
-
-
-def deliver(build, doc_id: str, webhook_url: str | None, args) -> bool:
-    """Build and post one alert. False means the caller must not record the filing as handled --
-    a delivery that failed has to be retried, not swallowed."""
-    try:
-        message = build()
-    except Exception:
-        # One filing that cannot be rendered must not stop the ones queued behind it.
-        print(f"Failed to build the alert for {doc_id}; will retry next run:", file=sys.stderr)
-        traceback.print_exc()
-        return False
-    if args.verbose or args.dry_run:
-        print(message)
-        print("---")
-    if args.dry_run:
-        return True
-    try:
-        send_discord_message(webhook_url, message)
-    except requests.RequestException as exc:
-        print(f"Failed to send Discord message for {doc_id}: {exc}", file=sys.stderr)
-        return False
-    return True
 
 
 if __name__ == "__main__":

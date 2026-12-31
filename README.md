@@ -253,6 +253,8 @@ and `INTC`/`MSFT` (0.75) outscore `NVDA`/`AMD` (0.74). Subtracting the corpus me
 that common component — unrelated pairs fall to ~0.00 while same-industry pairs hold
 0.25–0.46, which is what makes a threshold meaningful at all.
 
+A part-sold position matches both `--held` and `--sold`.
+
 `--sector`, `--min-gain`/`--max-gain`, `--held`/`--sold` and `--member` add scalar filters
 that run alongside the vector query, and results carry the index's own build date so a
 stale answer says so. **`--top` deliberately ignores the embedding:** ranking by dollar
@@ -387,6 +389,9 @@ Two things had to change for hourly polling to be safe:
   transactions go out as a second alert. A PDF still unreadable after `--pending-grace`
   hours (default 24) is genuinely broken and gets the "could not be read" alert, once.
   `--pending-grace 0` restores the old single-alert behaviour.
+
+A long alert goes out as several Discord messages. If a later one fails, the unsent rest is
+kept in the state file (`unsent`) and the next run sends only that, not the whole alert again.
 
 The waiting set lives in the state file beside the seen-set (`{"seen": [...],
 "pending": {"<DocID>": "<first sighted>"}}`), which also reads the old bare-list and
