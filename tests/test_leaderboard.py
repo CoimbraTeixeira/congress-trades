@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -407,6 +407,42 @@ class LeaderboardOutputTest(unittest.TestCase):
             datetime.fromisoformat(price_factory.call_args.kwargs["end"]).date(),
             datetime.now(timezone.utc).date(),
         )
+
+    def test_only_stock_is_scored_even_when_other_assets_print_a_ticker(self):
+        rows = [{"Year": "2026", "DocID": "1", "FilingType": "P",
+                 "Last": "Doe", "First": "Jane", "StateDst": "XX01"}]
+        now = datetime.now(timezone.utc)
+        bought, sold, latest = (now - timedelta(days=d) for d in (30, 20, 5))
+
+        def row(asset_type, kind, day, amount=10_000):
+            return dict(txn("AAA", kind, day.strftime("%m/%d/%Y"), amount),
+                        asset="AAA Inc (AAA)", asset_type=asset_type)
+
+        closes = {bought.strftime("%Y-%m-%d"): 100.0, sold.strftime("%Y-%m-%d"): 100.0,
+                  latest.strftime("%Y-%m-%d"): 200.0}
+        # The option sale must not close the stock lot, nor the option, fund and crypto
+        # purchases open lots of their own. An untyped row with a ticker is still stock.
+        parsed = {("doe", "XX01"): [
+            row("ST", "Purchase", bought), row(None, "Purchase", bought),
+            row("OP", "Purchase", bought), row("OP", "Sale", sold),
+            row("OT", "Purchase", bought), row("CT", "Purchase", bought)]}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "leaderboard.json"
+            with mock.patch.multiple(
+                    build_leaderboard, OUTPUT_PATH=output,
+                    fetch_index_years=lambda *a: rows,
+                    collect_transactions=lambda *a, **k: (parsed, 6, 0, Counter()),
+                    PriceBook=lambda *a, **k: price_book(
+                        AAA=series(closes), SPY=series(closes))), \
+                    mock.patch.object(sys, "argv", ["build_leaderboard.py"]):
+                build_leaderboard.main()
+            payload = json.loads(output.read_text())
+        member = payload["members"][0]
+        self.assertEqual(member["invested_total_estimate"], 20_000.0)
+        self.assertEqual(member["unrealized_gain_estimate"], 20_000.0)
+        self.assertEqual(member["priced_trades"], 2)
+        self.assertEqual(member["total_trades"], 6)
+        self.assertEqual(payload["totals"]["tradeable_lines"], 2)
 
 
 if __name__ == "__main__":

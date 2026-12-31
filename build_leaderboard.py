@@ -25,8 +25,9 @@ Methodology (share-based FIFO, mark-to-market):
 - The price window opens at the earliest transaction actually parsed, not January 1:
   filings routinely disclose prior-year trades, and pricing those at the first close of
   the filing year is silently wrong rather than merely missing.
-- Non-equity assets (government securities, funds, crypto) are excluded from gain
-  calculations but still counted as trades.
+- Only stock is scored. Options (a premium is not a share purchase, and a put gains when
+  the share falls) and non-equity assets (government securities, funds, crypto) are
+  excluded from gain calculations, printed ticker or not, but still counted as trades.
 - Members below --min-invested / --min-trades are still emitted but flagged
   "ranked": false, so a single lucky $15k trade doesn't top the board.
 """
@@ -49,6 +50,7 @@ from house_disclosures import (
     fetch_index_years,
     fetch_ptr_text,
     format_filer_name,
+    is_scorable_stock,
     member_key,
     parse_date,
     parse_transactions,
@@ -425,7 +427,7 @@ def main() -> None:
     )
 
     # Activity includes every in-window buy and sell, including non-equities and rows
-    # without a resolvable ticker. Gain scoring remains limited to tickered instruments.
+    # without a resolvable ticker. Gain scoring is limited to stock with a ticker.
     activity: dict[tuple, list[dict]] = defaultdict(list)
     tradeable: dict[tuple, list[dict]] = defaultdict(list)
     tickers: set[str] = set()
@@ -438,11 +440,13 @@ def main() -> None:
                 out_of_window_lines += 1
                 continue
             activity[key].append(t)
+            if not is_scorable_stock(t):
+                continue
             t["ticker"] = resolve_ticker(t)
             if t["ticker"]:
                 tickers.add(t["ticker"])
                 tradeable[key].append(t)
-    print(f"{sum(len(v) for v in tradeable.values())} tickered in-window Purchase/Sale "
+    print(f"{sum(len(v) for v in tradeable.values())} scorable in-window stock "
           f"line(s) across {len(tickers)} ticker(s); {out_of_window_lines} trade line(s) "
           f"fell outside the window and {non_trade_lines} were not buys or sells.",
           file=sys.stderr)
@@ -525,9 +529,9 @@ def main() -> None:
             "read from each filing-year archive that can contain one. Estimated traded "
             "volume is the sum of disclosed range midpoints across all in-window buys and "
             "sells. Estimated shares = disclosed range midpoint / close on the transaction "
-            "date; tickered buys and sells are FIFO-matched in share space for realized "
+            "date; stock buys and sells are FIFO-matched in share space for realized "
             "gains; unsold shares are marked to the latest close. Unmatched sales "
-            "(positions opened before the window) and non-equity assets are excluded from "
+            "(positions opened before the window), options and non-equity assets are excluded from "
             "gain estimates but counted as trades. Members below min_invested/min_trades "
             "are unranked. "
             f"alpha_pct_estimate is the return less what {BENCHMARK_TICKER} returned over "

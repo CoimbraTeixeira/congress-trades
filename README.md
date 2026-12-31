@@ -131,8 +131,8 @@ python3 congress_monitor.py --dry-run --all-assets
 ```
 
 Options still carry their `[option]` tag, since "bought Nvidia" and "bought Nvidia calls"
-are different events. Non-equities remain counted as trades in the leaderboard's volume
-figures and excluded from its returns, per *Reading the numbers* below — the filter is
+are different events. Options and non-equities are counted as trades in the leaderboard's
+volume figures and excluded from its returns, per *Reading the numbers* below — the filter is
 about what gets pushed to you, not about what the numbers are built from.
 
 ## The three-year window
@@ -529,9 +529,11 @@ amount or a share count.
 - Unsold shares are marked to the latest close — hypothetical, not cashed out.
   All prices come from the same split/dividend-adjusted series, so history and
   "today" are comparable.
-- Non-equity assets (treasuries, municipal bonds, funds, crypto) and unresolved tickers
-  are counted in `total_trades` and `traded_total_estimate` but excluded from gains.
-  Ticker resolution by company name is gated on the filing's asset-type code, because a
+- Only **stock** is scored. Options are not: the disclosed amount is a premium, so reading
+  it as a share purchase misstates a call and gets a put backwards. Options, non-equity
+  assets (treasuries, municipal bonds, funds, crypto) and unresolved tickers are counted in `total_trades` and `traded_total_estimate` but excluded from gains.
+  A printed ticker does not make a fund or a crypto holding a stock; the filing's
+  asset-type code decides. Ticker resolution by company name is gated on the filing's asset-type code, because a
   name lookup will cheerfully match "US Treasury Note" to some unrelated equity.
 - Every PTR filer appears in `leaderboard.json`, including members with no parsed or
   priceable trades. `totals.ptr_failures` exposes PDFs that could not be fetched or
