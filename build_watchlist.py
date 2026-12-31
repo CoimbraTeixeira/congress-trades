@@ -25,6 +25,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 
+from house_disclosures import MemberKeys
 from job_health import record_success
 from monitor_common import LEADERBOARD_PATH, WATCHLIST_PATH, write_json
 
@@ -86,7 +87,9 @@ def main() -> None:
 
     watched = set()
     if WATCHLIST_PATH.exists():
-        watched = {tuple(m["member_key"])
+        # Resolved, so a member whose district number changed keeps their place.
+        keys = MemberKeys(ranked)
+        watched = {keys.find_key(tuple(m["member_key"]), m.get("first", ""))
                    for m in json.loads(WATCHLIST_PATH.read_text())["members"]
                    if m.get("member_key")}
     top = choose_members(sorted(active, key=rank_key, reverse=True), watched,

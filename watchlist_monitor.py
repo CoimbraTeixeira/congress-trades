@@ -11,14 +11,15 @@ from datetime import datetime, timezone
 from house_disclosures import (
     PDF_URL_TMPL,
     PTR_FILING_TYPE,
+    MemberKeys,
     equity_transactions,
     fetch_index_years,
     fetch_ptr_text,
     filing_sort_key,
     index_years,
-    member_key,
     parse_transactions,
     scanned_page_count,
+    standing_transactions,
 )
 from job_health import record_success, report_stale_jobs
 from monitor_common import (
@@ -56,7 +57,8 @@ def collapse_buys(buys: list[dict]) -> list[tuple[dict, int]]:
     account), which renders as a wall of duplicate lines otherwise."""
     grouped: dict[tuple, list] = {}
     for t in buys:
-        key = (t["owner"], t["asset"], t["txn_date"], t["amount"], t["partial"])
+        key = (t["owner"], t["asset"], t["txn_date"], t["amount"], t["partial"],
+               t.get("status"))
         grouped.setdefault(key, [t, 0])[1] += 1
     return [(t, n) for t, n in grouped.values()]
 
@@ -201,7 +203,9 @@ def run(args) -> None:
                  f"build_leaderboard.py and build_watchlist.py.")
     # The key is the leaderboard's own normalized (surname, district): the index spells
     # the same filer's name differently from archive to archive, so matching on the
-    # printed name silently drops that member's filings.
+    # printed name silently drops that member's filings. MemberKeys also follows a member
+    # to a new district number.
+    keys = MemberKeys(watchlist["members"])
     watched_by_key = {
         tuple(m["member_key"]): dict(m, rank=rank, benchmark=benchmark)
         for rank, m in enumerate(watchlist["members"], start=1)
@@ -213,7 +217,7 @@ def run(args) -> None:
     rows = fetch_index_years(index_years(now), now)
     watched_rows = sorted(
         (r for r in rows
-         if r.get("FilingType") == PTR_FILING_TYPE and member_key(r) in watched_by_key),
+         if r.get("FilingType") == PTR_FILING_TYPE and keys.find(r) in watched_by_key),
         key=filing_sort_key,
     )
     if args.verbose:
@@ -239,7 +243,7 @@ def run(args) -> None:
     newly_watched = watched_members - state.members
     if newly_watched:
         stale = baseline_docids(watched_rows, newly_watched, now, args.baseline_window,
-                                apply_window=not first_run)
+                                apply_window=not first_run, key_of=keys.find)
         state.seen |= stale
         label = "watchlist member(s)" if first_run else "newly promoted member(s)"
         log(f"Baselined {len(stale)} existing PTR(s) for {len(newly_watched)} "
@@ -268,7 +272,7 @@ def run(args) -> None:
     sent = announced = waiting = scanned = 0
     for row in new_rows:
         doc_id = row["DocID"]
-        member = watched_by_key[member_key(row)]
+        member = watched_by_key[keys.find(row)]
         pdf_text = None
         try:
             pdf_text = fetch_ptr_text(row["Year"], doc_id)
@@ -317,7 +321,7 @@ def run(args) -> None:
             continue
 
         state.pending.pop(doc_id, None)
-        purchases = [t for t in transactions if t["type"] == "Purchase"]
+        purchases = [t for t in standing_transactions(transactions) if t["type"] == "Purchase"]
         # A watchlist member buying a Treasury note is not the signal this monitor exists
         # for -- they are ranked on equity returns, so a bond purchase says nothing about
         # why they are watched.

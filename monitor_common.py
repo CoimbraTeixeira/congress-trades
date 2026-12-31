@@ -276,14 +276,15 @@ def is_within_window(row: dict, now: datetime, window_days: int) -> bool:
 
 
 def baseline_docids(rows: list[dict], members: set[tuple], now: datetime,
-                    window_days: int, apply_window: bool = True) -> set[str]:
+                    window_days: int, apply_window: bool = True,
+                    key_of=member_key) -> set[str]:
     """DocIDs to record as seen *without* alerting, for members new to a watched set.
 
     `apply_window=False` on a first-ever run, where there is no prior membership to
     compare against and the whole back catalogue should go quiet."""
     return {
         row["DocID"] for row in rows
-        if member_key(row) in members
+        if key_of(row) in members
         and not (apply_window and is_within_window(row, now, window_days))
     }
 
@@ -327,6 +328,9 @@ DIRECTION_LABELS = {
     "Sale": "🔴 **SELL**",
     "Exchange": "🔁 **EXCH**",
 }
+
+# A row that restates an earlier report is not a fresh trade, and must not read as one.
+STATUS_LABELS = {"Amended": "✏️ amended", "Deleted": "❌ deleted from an earlier report"}
 
 # The clock marks a filing that missed the STOCK Act deadline. It is explained once at the
 # foot of a message rather than in every line: the explanation is longer than the fact.
@@ -538,6 +542,9 @@ def format_transaction(txn: dict, filing_date: str, *,
         tail.append(owner)
     if txn.get("partial"):
         tail.append("partial")
+    status_label = STATUS_LABELS.get(txn.get("status"))
+    if status_label:
+        tail.append(status_label)
     if is_late_filing(txn.get("txn_date", ""), filing_date):
         tail.append(f"{LATE_MARK} {filing_delay_days(txn['txn_date'], filing_date)}d")
 

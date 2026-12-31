@@ -173,13 +173,28 @@ because `C. Scott` and `Scott Scott` cannot be reconciled, and the district is w
 two same-surname members (Tim Moore NC14, Blake Moore UT01) apart. Merged, Greene is one
 member with 403 priced trades.
 
+**A district number can change under a sitting member.** Redistricting made Pelosi CA12 and
+then CA11, and Dingell MI12 and then MI06. `MemberKeys` treats a filer with the same surname,
+in the same state, sharing a first name as the same member. Their record stays whole under
+the newest district, and the monitors recognise a watched member's first filing from the
+new one. A nickname in only one of the two filings defeats the match.
+
+**Amended and deleted trades are resolved, not added.** Each row in a filing has a status.
+An `Amended` row replaces the trade it corrects, and a `Deleted` one removes it. The original
+is recognised by its asset, with the date, direction, amount or owner allowed to differ. If
+no original is found (it was on paper, or predates the archives), the amended row is kept.
+An amendment that changes the asset itself cannot be matched, so both rows count. Alerts tag
+these rows `✏️ amended` or `❌ deleted from an earlier report`, and a deleted purchase never
+triggers a watchlist alert.
+
 Four archives is ~2,000 PTRs per rebuild rather than ~390 (8 MB of text), so extracted
 PDF text is cached under `cache/ptr_text/<year>/<DocID>.txt` (gitignored). A filing never
 changes, so a warm rebuild re-downloads nothing but prices. A 404 — the Clerk publishes
 index rows slightly ahead of some PDFs — or a failed extraction is never cached, since
 that would turn a transient failure into a permanent one. A scanned paper filing *is*
 cached (see *Paper filings* below): a scan never gains a text layer, so re-downloading
-it every run would buy nothing. `--no-cache` forces the re-fetch.
+it every run would buy nothing. `--no-cache` forces the re-fetch. The yearly index archives
+are kept in `cache/index/` and downloaded again only when the Clerk's copy is newer.
 
 ## Paper filings
 
@@ -455,7 +470,7 @@ exactly what it was before** — same URLs, same paths — which is how the cron
 | Variable | Default | Overrides |
 |---|---|---|
 | `HOUSE_CLERK_BASE_URL` | `https://disclosures-clerk.house.gov` | Where the index ZIPs and PTR PDFs are fetched from, and the PDF link alerts print. A trailing slash is ignored. |
-| `CONGRESS_TRADES_DATA_DIR` | this repo's directory | The base for everything generated or mutated: `state/`, `cache/ptr_text/`, `leaderboard.json`, `watchlist.json`, `ticker_meta.json`, `trades_index.db`, `dashboard.html`. |
+| `CONGRESS_TRADES_DATA_DIR` | this repo's directory | The base for everything generated or mutated: `state/`, `cache/`, `leaderboard.json`, `watchlist.json`, `ticker_meta.json`, `trades_index.db`, `dashboard.html`. |
 | `MONITOR_CONFIG` | `~/.config/fare-monitor/config.json` | The webhook config file. |
 
 The webhook check still refuses anything that isn't a Discord webhook, with one exception
