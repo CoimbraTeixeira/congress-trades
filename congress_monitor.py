@@ -21,6 +21,7 @@ from house_disclosures import (
     parse_transactions,
     scanned_page_count,
 )
+from job_health import record_success, report_stale_jobs
 from monitor_common import (
     LATE_LEGEND,
     PDF_ANNOUNCE,
@@ -138,7 +139,11 @@ def main() -> None:
     # Hourly polling means a slow run can still be going when the next one starts, and
     # both would read the same seen-set and post the same alert.
     with run_lock("congress_monitor"):
+        if not args.dry_run:
+            report_stale_jobs(load_webhook_url())
         run(args)
+        if not args.dry_run:
+            record_success("congress_monitor")
 
 
 def run(args) -> None:

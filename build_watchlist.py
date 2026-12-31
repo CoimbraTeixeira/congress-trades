@@ -25,6 +25,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 
+from job_health import record_success
 from monitor_common import LEADERBOARD_PATH, WATCHLIST_PATH, write_json
 
 DEFAULT_ACTIVE_DAYS = 365
@@ -113,6 +114,7 @@ def main() -> None:
     })
     print(f"Wrote {len(top)} member(s) to {WATCHLIST_PATH}, ranked by {args.rank_by} "
           f"(of {len(active)} active and {len(ranked)} ranked, {len(leaderboard['members'])} total)")
+    record_success("build_watchlist")
 
 
 if __name__ == "__main__":

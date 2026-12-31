@@ -384,6 +384,7 @@ class LeaderboardOutputTest(unittest.TestCase):
             output = Path(directory) / "leaderboard.json"
             argv = ["build_leaderboard.py"]
             with mock.patch.object(build_leaderboard, "OUTPUT_PATH", output), \
+                    mock.patch.object(build_leaderboard, "record_success"), \
                     mock.patch.object(build_leaderboard, "fetch_index_years",
                                       return_value=rows), \
                     mock.patch.object(build_leaderboard, "collect_transactions",
@@ -434,7 +435,7 @@ class LeaderboardOutputTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "leaderboard.json"
             with mock.patch.multiple(
-                    build_leaderboard, OUTPUT_PATH=output,
+                    build_leaderboard, OUTPUT_PATH=output, record_success=mock.Mock(),
                     fetch_index_years=lambda *a: rows,
                     collect_transactions=lambda *a, **k: (parsed, 6, 0, Counter()),
                     PriceBook=lambda *a, **k: price_book(
@@ -448,6 +449,60 @@ class LeaderboardOutputTest(unittest.TestCase):
         self.assertEqual(member["priced_trades"], 2)
         self.assertEqual(member["total_trades"], 6)
         self.assertEqual(payload["totals"]["tradeable_lines"], 2)
+
+
+class PublishGuardTest(unittest.TestCase):
+    """A failed Yahoo download used to overwrite a good board with an empty ranking."""
+
+    DAY = datetime.now(timezone.utc) - timedelta(days=5)
+
+    def build(self, priced, argv=(), previous_priced=20):
+        """Run main() over 20 one-trade tickers of which `priced` have a close."""
+        rows = [{"Year": "2026", "DocID": "1", "FilingType": "P",
+                 "Last": "Doe", "First": "Jane", "StateDst": "XX01"}] * 2
+        tickers = [f"T{chr(65 + i)}" for i in range(20)]
+        trades = [dict(txn(t, "Purchase", self.DAY.strftime("%m/%d/%Y"), 10_000),
+                       asset=t, asset_type="ST") for t in tickers]
+        close = series({self.DAY.strftime("%Y-%m-%d"): 100.0})
+        book = price_book(**{t: close for t in priced(tickers)})
+        previous = json.dumps({"totals": {"tickers": 20, "tickers_priced": previous_priced}})
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "leaderboard.json"
+            output.write_text(previous)
+            error = None
+            with mock.patch.multiple(
+                    build_leaderboard, OUTPUT_PATH=output,
+                    fetch_index_years=lambda *a: rows,
+                    collect_transactions=lambda *a, **k: (
+                        {("doe", "XX01"): trades}, 20, 0, Counter()),
+                    PriceBook=lambda *a, **k: book), \
+                    mock.patch.object(build_leaderboard, "record_success") as recorded, \
+                    mock.patch.object(sys, "argv", ["build_leaderboard.py", *argv]):
+                try:
+                    build_leaderboard.main()
+                except SystemExit as exc:
+                    error = str(exc)
+            return (output.read_text() != previous, error, recorded.called,
+                    (Path(directory) / "leaderboard.sample.json").exists())
+
+    def test_normal_build_publishes(self):
+        self.assertEqual(self.build(lambda t: ["SPY", *t[:19]]), (True, None, True, False))
+
+    def test_missing_benchmark_or_prices_keeps_the_previous_board(self):
+        for name, priced in (("no SPY", lambda t: t), ("partial", lambda t: ["SPY", *t[:15]]),
+                             ("nothing", lambda t: [])):
+            with self.subTest(name):
+                published, error, recorded, _ = self.build(priced)
+                self.assertFalse(published)
+                self.assertIn("Not writing", error)
+                self.assertFalse(recorded)
+
+    def test_force_publishes_even_without_a_benchmark(self):
+        self.assertEqual(self.build(lambda t: t, ["--force"]), (True, None, True, False))
+
+    def test_limit_writes_a_sample_and_leaves_the_board_alone(self):
+        self.assertEqual(self.build(lambda t: ["SPY", *t], ["--limit", "1"]),
+                         (False, None, False, True))
 
 
 if __name__ == "__main__":

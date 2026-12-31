@@ -580,13 +580,25 @@ def _post_chunk(webhook_url: str, content: str) -> None:
         time.sleep(min(max(wait, 0.0), MAX_RETRY_SLEEP))
 
 
+def redact_webhook(text: str) -> str:
+    """The webhook URL is a bearer credential, and requests puts the URL of a failed
+    request (or just its path, on a connection error) into the exception text."""
+    return re.sub(r"(/api/webhooks/)[^\s'\")]+", r"\1<redacted>", text)
+
+
 def send_discord_message(webhook_url: str, text: str) -> None:
     """Deliver a message, splitting it if it exceeds Discord's per-message limit.
 
     Chunking lives here rather than in the callers so every monitor is covered: any of
-    them can generate an over-limit message given a filing with enough transactions."""
-    for chunk in split_message(text):
-        _post_chunk(webhook_url, chunk)
+    them can generate an over-limit message given a filing with enough transactions.
+
+    A failure raises the same exception type with the webhook redacted, and `from None`
+    keeps the original out of any traceback, so no caller can log the credential."""
+    try:
+        for chunk in split_message(text):
+            _post_chunk(webhook_url, chunk)
+    except requests.RequestException as exc:
+        raise type(exc)(redact_webhook(str(exc)), response=exc.response) from None
 
 
 def seed_baseline(path: Path, doc_ids: set[str], label: str) -> None:

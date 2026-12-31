@@ -36,7 +36,8 @@ class BuildWatchlistTest(unittest.TestCase):
                 out.write_text(json.dumps(
                     {"members": [{"member_key": [f"m{r}", "XX01"]} for r in watched]}))
             with mock.patch.multiple(build_watchlist, LEADERBOARD_PATH=board,
-                                     WATCHLIST_PATH=out), \
+                                     WATCHLIST_PATH=out,
+                                     record_success=mock.Mock()), \
                     mock.patch.object(sys, "argv", ["build_watchlist.py", *argv]):
                 build_watchlist.main()
             return [int(m["last"][1:]) for m in json.loads(out.read_text())["members"]]

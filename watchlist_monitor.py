@@ -23,6 +23,7 @@ from house_disclosures import (
     parse_transactions,
     scanned_page_count,
 )
+from job_health import record_success, report_stale_jobs
 from monitor_common import (
     DEFAULT_BASELINE_WINDOW_DAYS,
     LATE_LEGEND,
@@ -186,7 +187,11 @@ def main() -> None:
 
     # Hourly polling can overlap a slow run, and both would post the same buy alert.
     with run_lock("watchlist_monitor"):
+        if not args.dry_run:
+            report_stale_jobs(load_webhook_url())
         run(args)
+        if not args.dry_run:
+            record_success("watchlist_monitor")
 
 
 def run(args) -> None:
