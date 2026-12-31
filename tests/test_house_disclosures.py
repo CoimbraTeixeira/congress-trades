@@ -6,17 +6,23 @@ The fixture is real `pdftotext -layout` output stitched from three 2026 filings;
 block in it previously broke the line-oriented parser in a different way.
 """
 
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import requests
+
 import house_disclosures  # noqa: E402
 from house_disclosures import (  # noqa: E402
+    MemberKeys,
+    apply_amendments,
     amount_midpoint,
     clean_asset_name,
     fetch_ptr_text,
@@ -177,6 +183,148 @@ class MemberIdentityTest(unittest.TestCase):
 def _txn(kind: str, ticker: str = "AAA") -> dict:
     return {"type": kind, "ticker": ticker, "txn_date": "01/05/2026",
             "amount": "$1,001 - $15,000"}
+
+
+def _row(last, first, district):
+    return {"Last": last, "First": first, "StateDst": district}
+
+
+class MemberKeysTest(unittest.TestCase):
+    """Redistricting renumbers a sitting member; they must not become a new person."""
+
+    def known(self, *entries):
+        return MemberKeys({"member_key": [last, district], "first": first}
+                          for last, first, district in entries)
+
+    def test_a_renumbered_member_is_found_under_the_known_key(self):
+        keys = self.known(("pelosi", "Nancy", "CA11"))
+        for first in ("Nancy", "Nancy Mrs", "Hon. NANCY P."):
+            self.assertEqual(keys.find(_row("Pelosi", first, "CA12")), ("pelosi", "CA11"))
+
+    def test_namesakes_are_not_merged(self):
+        keys = self.known(("garcia", "Robert", "CA42"), ("moore", "Tim", "NC14"))
+        self.assertIsNone(keys.find(_row("Garcia", "Mike", "CA27")))    # same state
+        self.assertIsNone(keys.find(_row("Moore", "Tim", "UT01")))      # another state
+        self.assertIsNone(keys.find(_row("Moore", "T.", "NC01")))       # only an initial
+
+    def test_an_ambiguous_move_is_left_unmatched(self):
+        keys = self.known(("smith", "John", "TX01"), ("smith", "John", "TX02"))
+        self.assertIsNone(keys.find(_row("Smith", "John", "TX03")))
+
+    def test_a_namesake_taking_over_the_old_seat_does_not_capture_the_member(self):
+        keys = self.known(("garcia", "Mike", "CA27"), ("garcia", "Robert", "CA42"))
+        self.assertEqual(keys.find(_row("Garcia", "Robert", "CA27")), ("garcia", "CA42"))
+
+    def test_same_seat_with_an_irreconcilable_first_name_still_matches(self):
+        keys = self.known(("franklin", "Scott", "FL18"))
+        self.assertEqual(keys.find(_row("Franklin", "C.", "FL18")), ("franklin", "FL18"))
+
+
+class AmendmentTest(unittest.TestCase):
+    """Real corrections from the archives; each used to count beside its original."""
+
+    @staticmethod
+    def row(asset="ACME", kind="Sale", date="06/03/2025", amount="$1,001 - $15,000",
+            status="New", owner="self"):
+        return {"ticker": asset, "asset": asset, "type": kind, "txn_date": date,
+                "amount": amount, "status": status, "owner": owner}
+
+    def assert_replaces(self, original, **changes):
+        base = self.row()
+        base.update(original)
+        amended = dict(base, status="Amended", **changes)
+        self.assertEqual(apply_amendments([[base], [amended]]), [amended])
+
+    def test_each_kind_of_correction_replaces_the_original(self):
+        self.assert_replaces({"amount": "$1,000,001 - $5,000,000"},
+                             amount="$250,001 - $500,000")
+        self.assert_replaces({}, owner="SP", amount="$15,001 - $50,000")
+        self.assert_replaces({}, type="Purchase")
+        self.assert_replaces({"txn_date": "07/09/2025"}, txn_date="07/08/2025")
+        self.assert_replaces({"txn_date": "07/17/2025"}, txn_date="07/17/2026")  # wrong year
+
+    def test_deletion_removes_the_original_and_is_not_a_trade(self):
+        self.assertEqual(apply_amendments([[self.row()], [self.row(status="Deleted")]]), [])
+        self.assertEqual(apply_amendments([[self.row(status="Deleted")]]), [])
+
+    def test_only_one_of_two_identical_trades_is_replaced(self):
+        amended = self.row(status="Amended")
+        self.assertEqual(len(apply_amendments([[self.row(), self.row()], [amended]])), 2)
+
+    def test_a_doubtful_match_keeps_both(self):
+        far = self.row(date="08/06/2025"), self.row(date="06/05/2026", status="Amended")
+        self.assertEqual(len(apply_amendments([[far[0]], [far[1]]])), 2)
+        near = [self.row(date="06/02/2025"), self.row(date="06/04/2025")]
+        self.assertEqual(len(apply_amendments([near, [self.row(status="Amended")]])), 3)
+        self.assertEqual(len(apply_amendments(
+            [[self.row()], [self.row("OTHER", status="Amended")]])), 2)
+
+    def test_status_is_read_from_the_sub_field_under_each_row(self):
+        text = """
+ SP    Apple Inc. (AAPL) [ST]       P    12/18/2025 12/18/2025    $1,001 - $15,000
+       F       S       : Amended
+ SP    Intel Corp (INTC) [ST]       S    12/18/2025 12/18/2025    $1,001 - $15,000
+       F      S     : Deleted
+ SP    Visa Inc. (V) [ST]           S    12/18/2025 12/18/2025    $1,001 - $15,000
+"""
+        self.assertEqual([t["status"] for t in parse_transactions(text)],
+                         ["Amended", "Deleted", "New"])
+
+
+class IndexCacheTest(unittest.TestCase):
+    MODIFIED = "Wed, 30 Dec 2026 14:00:04 GMT"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.requests = []
+        self.responses = []
+        session = mock.Mock()
+        session.get.side_effect = self.get
+        for name, value in (("INDEX_CACHE_DIR", Path(directory.name) / "index"),
+                            ("_session", lambda: session)):
+            patcher = mock.patch.object(house_disclosures, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def get(self, url, headers=None, timeout=None):
+        self.requests.append(headers)
+        return self.responses.pop(0)
+
+    def reply(self, status=200, doc=None, content=None, modified=MODIFIED):
+        response = requests.Response()
+        response.status_code = status
+        if doc:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as zf:
+                zf.writestr("2026FD.txt", f"Last\tDocID\nDoe\t{doc}\n")
+            content = buffer.getvalue()
+        response._content = content or b""
+        if modified:
+            response.headers["Last-Modified"] = modified
+        self.responses.append(response)
+
+    def fetch(self):
+        return [r["DocID"] for r in house_disclosures.fetch_index(2026)]
+
+    def test_unchanged_archive_is_read_from_disk_and_a_newer_one_replaces_it(self):
+        self.reply(doc="1")
+        self.reply(status=304)
+        self.reply(doc="2", modified="Thu, 31 Dec 2026 14:00:04 GMT")
+        self.reply(status=304)
+        self.assertEqual([self.fetch() for _ in range(4)], [["1"], ["1"], ["2"], ["2"]])
+        self.assertEqual([r.get("If-Modified-Since") for r in self.requests],
+                         [None, self.MODIFIED, self.MODIFIED, "Thu, 31 Dec 2026 14:00:04 GMT"])
+
+    def test_a_corrupt_or_undated_download_is_never_cached(self):
+        self.reply(content=b"not a zip")
+        with self.assertRaises(zipfile.BadZipFile):
+            self.fetch()
+        self.reply(doc="1", modified=None)
+        self.fetch()
+        self.reply(doc="1")
+        self.fetch()
+        self.assertEqual(self.requests, [{}, {}, {}])
 
 
 class TradeFilterTest(unittest.TestCase):

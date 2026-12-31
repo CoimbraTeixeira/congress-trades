@@ -34,7 +34,8 @@ class BuildWatchlistTest(unittest.TestCase):
             board.write_text(json.dumps({"generated_at": "x", "members": members}))
             if watched is not None:
                 out.write_text(json.dumps(
-                    {"members": [{"member_key": [f"m{r}", "XX01"]} for r in watched]}))
+                    {"members": [r if isinstance(r, dict) else {"member_key": [f"m{r}", "XX01"]}
+                                 for r in watched]}))
             with mock.patch.multiple(build_watchlist, LEADERBOARD_PATH=board,
                                      WATCHLIST_PATH=out,
                                      record_success=mock.Mock()), \
@@ -49,6 +50,12 @@ class BuildWatchlistTest(unittest.TestCase):
         # 12 and 15 slipped but stay; 16 is out; 11 was never watched, so does not join.
         self.assertEqual(self.build([member(r) for r in range(1, 21)], [1, 12, 15, 16]),
                          [*range(1, 11), 12, 15])
+
+    def test_a_watched_member_keeps_their_place_across_a_district_change(self):
+        members = [member(r) for r in range(1, 21)]
+        members[11].update(member_key=["m12", "XX09"], first="Lloyd")
+        old = {"member_key": ["m12", "XX01"], "first": "Lloyd"}
+        self.assertIn(12, self.build(members, [old]))
 
     def test_inactive_members_free_their_slot_even_if_watched(self):
         members = [member(r) for r in range(1, 21)]

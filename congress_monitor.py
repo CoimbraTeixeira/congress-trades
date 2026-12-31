@@ -8,13 +8,13 @@ from datetime import datetime, timezone
 from house_disclosures import (
     PDF_URL_TMPL,
     PTR_FILING_TYPE,
+    MemberKeys,
     fetch_index_years,
     equity_transactions,
     fetch_ptr_text,
     filing_sort_key,
     format_filer_name,
     index_years,
-    member_key,
     parse_transactions,
     scanned_page_count,
 )
@@ -186,10 +186,11 @@ def run(args) -> None:
               f"a PDF --")
 
     top_performers = load_top_performers()
+    top_keys = MemberKeys(top_performers.values())
     sent = announced = skipped = waiting = scanned = 0
     for row in new_rows:
         doc_id = row["DocID"]
-        top = top_performers.get(member_key(row))
+        top = top_performers.get(top_keys.find(row))
         pdf_text = None
         try:
             pdf_text = fetch_ptr_text(row["Year"], doc_id)

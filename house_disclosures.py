@@ -13,7 +13,8 @@ import sys
 import tempfile
 import threading
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path
 
@@ -58,6 +59,8 @@ PERFORMANCE_WINDOW_YEARS = 3
 # rebuild; without the cache that is a few thousand downloads plus pdftotext runs a day
 # against the Clerk's site for text that cannot have moved.
 PTR_TEXT_CACHE_DIR = DATA_DIR / "cache" / "ptr_text"
+# The last copy of each year's index archive, its mtime set to the server's Last-Modified.
+INDEX_CACHE_DIR = DATA_DIR / "cache" / "index"
 _SAFE_DOC_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 
 # House asset-type codes (fd.house.gov/reference/asset-type-codes.aspx) that denote
@@ -119,6 +122,9 @@ AMOUNT_TOKEN_RE = re.compile(r"\$[\d,]+")
 # Sub-field lines below a transaction ("Filing Status: New", "Subholding Of: ...").
 # pdftotext drops the small-caps labels, leaving a stray letter before the colon.
 FIELD_LINE_RE = re.compile(r"^\s*\S.{0,40}?\s:\s")
+# The "Filing Status" sub-field, whose small-caps label survives only as "F S" with
+# varying gaps. Amended and Deleted rows restate a trade from an earlier report.
+STATUS_RE = re.compile(r"^\s*F\S*(?:\s+\S+)?\s+S\S*\s*:\s*(New|Amended|Deleted)\b")
 TICKER_RE = re.compile(r"\(([A-Z]{1,5}(?:[.\-][A-Z]{1,2})?)\)")
 MAX_CONTINUATION_LINES = 4
 
@@ -236,9 +242,39 @@ def trade_transactions(transactions: list[dict]) -> list[dict]:
 
 
 def fetch_index(year: int) -> list[dict]:
-    resp = _session().get(INDEX_URL_TMPL.format(year=year), timeout=30)
+    """One year's index rows. The archive changes about once a day and is polled hourly,
+    so the last copy is kept and only re-downloaded once the server has a newer one.
+    (Its ETag is no use for this: the server ignores If-None-Match.)"""
+    cached = INDEX_CACHE_DIR / f"{year}.zip"
+    headers = {}
+    if cached.exists():
+        stamp = datetime.fromtimestamp(cached.stat().st_mtime, timezone.utc)
+        headers["If-Modified-Since"] = format_datetime(stamp, usegmt=True)
+    resp = _session().get(INDEX_URL_TMPL.format(year=year), headers=headers, timeout=30)
+    if resp.status_code == 304:
+        return _parse_index(cached.read_bytes(), year)
     resp.raise_for_status()
-    with zipfile.ZipFile(BytesIO(resp.content)) as zf:
+    rows = _parse_index(resp.content, year)
+    # Only after it parsed: a cached bad copy would be "not modified" on every retry.
+    if modified := resp.headers.get("Last-Modified"):
+        _write_cached_index(cached, resp.content, parsedate_to_datetime(modified).timestamp())
+    return rows
+
+
+def _write_cached_index(path: Path, content: bytes, mtime: float) -> None:
+    """Publish atomically, already carrying its mtime: the jobs' runs can overlap."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
+            f.write(content)
+        os.utime(f.name, (mtime, mtime))
+        os.replace(f.name, path)
+    except OSError:
+        pass  # a cache that cannot be written is a slow run, not a failed one
+
+
+def _parse_index(content: bytes, year: int) -> list[dict]:
+    with zipfile.ZipFile(BytesIO(content)) as zf:
         txt_name = next(n for n in zf.namelist() if n.endswith(".txt"))
         raw = zf.read(txt_name).decode("utf-8", errors="replace")
 
@@ -295,6 +331,59 @@ def performance_index_years(now: datetime,
     """
     start = performance_window_start(now, years)
     return list(range(now.year, start.year - 1, -1))
+
+
+def standing_transactions(transactions: list[dict]) -> list[dict]:
+    """Rows that report a trade, dropping those that withdraw one filed earlier."""
+    return [t for t in transactions if t.get("status") != "Deleted"]
+
+
+# How far an amendment may move a trade's date and still be recognised as that trade.
+AMENDED_DATE_SLACK_DAYS = 31
+
+
+def _amended_original(row: dict, earlier: list[dict]) -> dict | None:
+    """The earlier-filed trade that an Amended or Deleted row restates, or None.
+
+    The row carries the original's transaction ID, but originals are printed without
+    one, so it has to be recognised: the same asset, with the date, the direction or
+    nothing else changed. A changed date must point at exactly one trade and be a small
+    correction or a wrong year, otherwise it is as likely to be a different trade."""
+    def asset(t: dict) -> str:
+        return t.get("ticker") or clean_asset_name(t["asset"])
+
+    same = [t for t in earlier if asset(t) == asset(row)]
+    on_date = [t for t in same if t["txn_date"] == row["txn_date"]]
+    if on_date:
+        # Direction first, then whichever agrees on most of the rest.
+        return max(on_date, key=lambda t: (t["type"] == row["type"],
+                                           t["owner"] == row["owner"],
+                                           t["amount"] == row["amount"]))
+    date = parse_date(row["txn_date"])
+    moved = [t for t in same if t["type"] == row["type"] and t["amount"] == row["amount"]
+             and date and (was := parse_date(t["txn_date"]))
+             and (abs((was - date).days) <= AMENDED_DATE_SLACK_DAYS
+                  or (was.month, was.day) == (date.month, date.day))]
+    return moved[0] if len(moved) == 1 else None
+
+
+def apply_amendments(filings: list[list[dict]]) -> list[dict]:
+    """One member's trades as they now stand, from their filings oldest first.
+
+    An amended trade replaces the one it corrects rather than counting twice, and a
+    deleted one removes it. An amendment whose original cannot be found is kept: the
+    original was filed on paper, or before the archives being read."""
+    standing: list[dict] = []
+    for filing in filings:
+        earlier = list(standing)  # a filing amends previous ones, never itself
+        for row in filing:
+            if row.get("status", "New") == "New":
+                continue
+            original = _amended_original(row, earlier)
+            if original is not None:
+                earlier = [t for t in earlier if t is not original]
+        standing = earlier + standing_transactions(filing)
+    return standing
 
 
 def fetch_index_years(years: list[int], now: datetime) -> list[dict]:
@@ -446,6 +535,9 @@ def parse_transactions(pdf_text: str) -> list[dict]:
     while i < len(lines):
         dates = DATE_PAIR_RE.search(lines[i])
         if not dates:
+            status = STATUS_RE.match(lines[i])
+            if status and transactions:  # sub-fields follow the row they describe
+                transactions[-1]["status"] = status.group(1)
             i += 1
             continue
         head = HEAD_RE.match(lines[i][: dates.start()])
@@ -503,6 +595,7 @@ def parse_transactions(pdf_text: str) -> list[dict]:
             "txn_date": dates.group("txn_date"),
             "notif_date": dates.group("notif_date"),
             "amount": amount,
+            "status": "New",
         })
         i = max(j, i + 1)
     return transactions
@@ -590,3 +683,46 @@ def member_key(row: dict) -> tuple[str, str]:
     alternative cost was Marjorie Taylor Greene ranking twice on half a record each.
     """
     return (normalize_name_part(row.get("Last", "")), row.get("StateDst", ""))
+
+
+def _first_names(value: str) -> set[str]:
+    """First-name words that can identify someone; a bare initial cannot."""
+    return {word for word in normalize_name_part(value).split() if len(word) > 1}
+
+
+class MemberKeys:
+    """Recognises a known member under a new district number.
+
+    member_key() includes the district, so redistricting makes one person two: their
+    record splits, and a monitor watching the old key silently misses every new filing.
+    Someone with the same surname, in the same state, sharing a first name is the same
+    person. The first name matters here, because one state can seat two members with one
+    surname (California's Garcias)."""
+
+    def __init__(self, members=()) -> None:
+        """`members` are leaderboard or watchlist entries."""
+        self._first: dict[tuple, set[str]] = {}
+        for m in members:
+            self._first[tuple(m["member_key"])] = _first_names(m.get("first", ""))
+
+    def find(self, row: dict) -> tuple | None:
+        """The known key an index row belongs to, or None."""
+        return self.find_key(member_key(row), row.get("First", ""))
+
+    def find_key(self, key: tuple, first: str) -> tuple | None:
+        names = _first_names(first)
+        if names & self._first.get(key, set()):
+            return key
+        moved = [k for k, known in self._first.items()
+                 if k[0] == key[0] and k[1][:2] == key[1][:2] and names & known]
+        if len(moved) == 1:
+            return moved[0]
+        # Same seat and surname but no first name in common is still one filer: the
+        # index's first names are not stable enough to say otherwise (see member_key).
+        return key if key in self._first else None
+
+    def add(self, row: dict) -> tuple:
+        """The row's key, registering its filer if they are new."""
+        key = self.find(row) or member_key(row)
+        self._first.setdefault(key, set()).update(_first_names(row.get("First", "")))
+        return key

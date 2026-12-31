@@ -47,9 +47,12 @@ import yfinance as yf
 from house_disclosures import (
     PERFORMANCE_WINDOW_YEARS,
     PTR_FILING_TYPE,
+    MemberKeys,
     amount_midpoint,
+    apply_amendments,
     fetch_index_years,
     fetch_ptr_text,
+    filing_sort_key,
     format_filer_name,
     is_scorable_stock,
     member_key,
@@ -204,9 +207,10 @@ class PriceBook:
 
 
 def collect_transactions(
-    ptr_rows: list[dict], verbose: bool, use_cache: bool = True
+    ptr_rows: list[dict], verbose: bool, use_cache: bool = True, key_of=member_key
 ) -> tuple[dict[tuple, list[dict]], int, int, Counter]:
-    """Fetch and parse every PTR, grouped by member. PDFs are fetched concurrently --
+    """Fetch and parse every PTR, grouped by member (`key_of` a row), with amended and
+    deleted trades resolved against the filings they correct. PDFs are fetched concurrently --
     serially this is a few thousand round-trips over a multi-year window and dominates
     the runtime; fetch_ptr_text's on-disk text cache removes it entirely on a re-run.
 
@@ -214,7 +218,7 @@ def collect_transactions(
     the scanned paper filings per member. Scans are counted apart from failures: they
     are not broken, they are images, and a member who files on paper has a record the
     leaderboard cannot see rather than an empty one."""
-    by_member: dict[tuple, list[dict]] = defaultdict(list)
+    filings: dict[tuple, list[tuple]] = defaultdict(list)
     scanned_by_member: Counter = Counter()
 
     def fetch(row):
@@ -235,7 +239,7 @@ def collect_transactions(
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
         for i, (row, result) in enumerate(pool.map(fetch, ptr_rows)):
             if result is None:
-                scanned_by_member[member_key(row)] += 1
+                scanned_by_member[key_of(row)] += 1
                 continue
             if isinstance(result, Exception):
                 failed += 1
@@ -246,10 +250,16 @@ def collect_transactions(
             for t in result:
                 t["_doc_id"] = row["DocID"]
                 t["_filing_date"] = row.get("FilingDate", "")
-            by_member[member_key(row)].extend(result)
+            filings[key_of(row)].append((filing_sort_key(row), result))
             if verbose and (i + 1) % 50 == 0:
                 print(f"  processed {i+1}/{len(ptr_rows)} PTRs...", file=sys.stderr)
 
+    by_member = {key: apply_amendments([txns for _, txns in sorted(f, key=lambda x: x[0])])
+                 for key, f in filings.items()}
+    replaced = parsed_count - sum(len(txns) for txns in by_member.values())
+    if replaced:
+        print(f"Dropped {replaced} line(s) that a later filing amended or deleted.",
+              file=sys.stderr)
     scanned = sum(scanned_by_member.values())
     scanned_note = (f", {scanned} scanned paper filing(s) from {len(scanned_by_member)} "
                     f"member(s) unreadable" if scanned else "")
@@ -440,13 +450,16 @@ def main() -> None:
           f"{', '.join(str(y) for y in index_years)} archive(s), for trades between "
           f"{window_start.date()} and {window_end.date()}.", file=sys.stderr)
 
-    # The newest archive wins a filer's display fields: a member who changed their name
-    # or acquired a title mid-window should read as they file today. Index rows arrive
-    # newest year first, so the first one seen wins. Identity itself is member_key(),
-    # which normalizes across those spellings -- see house_disclosures.member_key.
+    # The newest filing wins a filer's display fields and district: a member who changed
+    # their name, acquired a title or was redistricted mid-window should read as they file
+    # today. Newest first, so the first one seen wins, and older filings from a previous
+    # district join it -- see house_disclosures.MemberKeys.
+    keys = MemberKeys()
+    key_by_doc: dict[str, tuple] = {}
     meta: dict[tuple, dict] = {}
-    for r in ptr_rows:
-        meta.setdefault(member_key(r), {
+    for r in sorted(ptr_rows, key=filing_sort_key, reverse=True):
+        key = key_by_doc[r["DocID"]] = keys.add(r)
+        meta.setdefault(key, {
             "name": format_filer_name(r),
             "first": r.get("First", "").strip(),
             "last": r.get("Last", "").strip(),
@@ -456,10 +469,11 @@ def main() -> None:
     for r in ptr_rows:
         filed = parse_date(r.get("FilingDate", ""))
         if filed:
-            key = member_key(r)
+            key = key_by_doc[r["DocID"]]
             last_filed[key] = max(filed, last_filed.get(key, filed))
     by_member, parsed_lines, failed_ptrs, scanned_by_member = collect_transactions(
-        ptr_rows, args.verbose, use_cache=not args.no_cache
+        ptr_rows, args.verbose, use_cache=not args.no_cache,
+        key_of=lambda r: key_by_doc[r["DocID"]]
     )
 
     # Activity includes every in-window buy and sell, including non-equities and rows

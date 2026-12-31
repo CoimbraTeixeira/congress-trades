@@ -23,6 +23,7 @@ import requests
 from house_disclosures import (
     PDF_URL_TMPL,
     PTR_FILING_TYPE,
+    MemberKeys,
     amount_midpoint,
     clean_asset_name,
     equity_transactions,
@@ -30,9 +31,9 @@ from house_disclosures import (
     fetch_ptr_text,
     filing_sort_key,
     index_years,
-    member_key,
     parse_transactions,
     scanned_page_count,
+    standing_transactions,
     trade_transactions,
 )
 from job_health import record_success
@@ -156,6 +157,9 @@ def build_digest(now: datetime, entries: list[dict], scope_label: str,
             lines.append(f"🟢 **BOUGHT** {format_side(summary['buys'])}")
         if summary["sells"]:
             lines.append(f"🔴 **SOLD** {format_side(summary['sells'])}")
+        if entry.get("amended"):
+            lines.append(f"✏️ _{plural(entry['amended'], 'trade')} amended from an earlier "
+                         f"report, not new_")
         if not summary["buys"] and not summary["sells"]:
             lines.append(f"_({scanned_note(entry['scanned_pages'])})_"
                          if entry.get("scanned_pages")
@@ -349,13 +353,15 @@ def run(args) -> None:
         for rank, m in enumerate(top_members, start=1)
     }
 
+    keys = MemberKeys(top_members)
+
     webhook_url = None if args.dry_run else load_webhook_url()
     now = datetime.now(timezone.utc)
 
     rows = fetch_index_years(index_years(now), now)
     covered_rows = sorted(
         (r for r in rows
-         if r.get("FilingType") == PTR_FILING_TYPE and member_key(r) in covered_by_key),
+         if r.get("FilingType") == PTR_FILING_TYPE and keys.find(r) in covered_by_key),
         key=filing_sort_key,
     )
     if args.verbose:
@@ -371,7 +377,7 @@ def run(args) -> None:
     newly_covered = covered_members - state.members
     if newly_covered:
         stale = baseline_docids(covered_rows, newly_covered, now, args.baseline_window,
-                                apply_window=not first_run)
+                                apply_window=not first_run, key_of=keys.find)
         state.seen |= stale
         log(f"Baselined {len(stale)} existing PTR(s) for {len(newly_covered)} member(s) "
             f"new to the top {len(top_members)}.")
@@ -406,10 +412,10 @@ def run(args) -> None:
         # share-class swap or a merger conversion, so it has no direction to report and
         # a filing holding nothing else drops out here rather than reaching the digest
         # as a member line with neither a BOUGHT nor a SOLD row under it.
-        reported = trade_transactions(
-            transactions if args.all_assets else equity_transactions(transactions))
+        reported = standing_transactions(trade_transactions(
+            transactions if args.all_assets else equity_transactions(transactions)))
         return {
-            "member": covered_by_key[member_key(row)],
+            "member": covered_by_key[keys.find(row)],
             "doc_id": row["DocID"],
             "pdf_link": PDF_URL_TMPL.format(year=row["Year"], doc_id=row["DocID"]),
             # Whether the PDF read at all, kept separate from whether it held any stock
@@ -419,6 +425,7 @@ def run(args) -> None:
             "unreadable": not transactions and not scanned_pages,
             "scanned_pages": scanned_pages,
             "txn_count": len(reported),
+            "amended": sum(t.get("status") == "Amended" for t in reported),
             "summary": summarise_filing(reported),
         }
 

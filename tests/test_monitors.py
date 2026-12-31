@@ -575,6 +575,42 @@ class BadFilingIsolationTest(unittest.TestCase):
         self.check(watchlist_monitor)
 
 
+class WatchlistFilingTest(unittest.TestCase):
+    """What the watchlist monitor sends for one filing from a watched member."""
+
+    def sent(self, status="New", district="CA11"):
+        rows = [{"DocID": "2", "FilingType": "P", "Year": "2027", "FilingDate": "1/7/2027",
+                 "Prefix": "Hon.", "First": "Nancy", "Last": "Pelosi", "StateDst": district}]
+        watched = {"member": "Hon. Nancy Pelosi", "member_key": ["pelosi", "CA11"],
+                   "first": "Nancy", "state_dist": "CA11", "return_pct_estimate": 1.0}
+        args = mock.Mock(dry_run=False, verbose=False, max_alerts=25, pending_grace=24,
+                         all_assets=False, baseline_window=7)
+        sent = []
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "seen.json"
+            save_alert_state(state_path, AlertState(members={("pelosi", "CA11")}))
+            watchlist = Path(directory) / "watchlist.json"
+            watchlist.write_text(json.dumps({"members": [watched]}))
+            with mock.patch.multiple(
+                    watchlist_monitor, STATE_PATH=state_path, WATCHLIST_PATH=watchlist,
+                    ThemeIndex=lambda: None, fetch_index_years=lambda *a: rows,
+                    fetch_ptr_text=lambda *a: "text",
+                    parse_transactions=lambda text: [txn(status=status)],
+                    load_webhook_url=lambda: "https://hook"), \
+                    mock.patch.object(monitor_common, "send_discord_message",
+                                      lambda url, text: sent.append(text)):
+                watchlist_monitor.run(args)
+        return sent
+
+    def test_a_watched_member_still_alerts_from_a_new_district(self):
+        self.assertEqual(len(self.sent(district="CA15")), 1)
+
+    def test_amended_buys_are_labelled_and_deleted_ones_are_silent(self):
+        self.assertNotIn("amended", self.sent()[0])
+        self.assertIn("✏️ amended", self.sent("Amended")[0])
+        self.assertEqual(self.sent("Deleted"), [])
+
+
 class FilingSortKeyTest(unittest.TestCase):
     def test_orders_oldest_first_not_archive_order(self):
         rows = [
