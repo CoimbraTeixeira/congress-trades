@@ -7,6 +7,7 @@ watchlist_monitor.log
 summary.log
 rebuild.log
 leaderboard.json
+leaderboard.sample.json
 dashboard.html
 watchlist.json
 trades_index.db/

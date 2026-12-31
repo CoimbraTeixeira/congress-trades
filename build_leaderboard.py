@@ -39,6 +39,7 @@ import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
@@ -60,9 +61,15 @@ from house_disclosures import (
     scanned_page_count,
     trade_transactions,
 )
-from monitor_common import LEADERBOARD_PATH
+from job_health import record_success
+from monitor_common import LEADERBOARD_PATH, write_json
 
 OUTPUT_PATH = LEADERBOARD_PATH
+# Where a --limit run writes: a sample must never replace the board the monitors read.
+SAMPLE_NAME = "leaderboard.sample.json"
+# How far the share of tickers that priced may fall below the previous build's before the
+# run is taken for a failed download. It moves by well under a point a day.
+MAX_PRICED_SHARE_DROP = 0.05
 PRICE_BATCH_SIZE = 200
 FETCH_WORKERS = 8
 
@@ -261,6 +268,26 @@ def activity_metrics(txns: list[dict]) -> dict:
     }
 
 
+def price_problem(benchmark_priced: bool, priced: int, tickers: int,
+                  previous_path: Path) -> str | None:
+    """Why this run's prices are too incomplete to publish, or None if they are fine.
+
+    Yahoo failing or throttling yields missing series, not an error. A board built from
+    them still looks valid, but members lose trades at random, and that reshuffles the
+    ranking and the watchlist."""
+    if not benchmark_priced:
+        return f"{BENCHMARK_TICKER} did not price, so no member has an alpha"
+    try:
+        totals = json.loads(previous_path.read_text())["totals"]
+        before = totals["tickers_priced"] / totals["tickers"]
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
+        return None  # nothing to compare with
+    share = priced / tickers if tickers else 0.0
+    if share < before - MAX_PRICED_SHARE_DROP:
+        return f"only {share:.0%} of tickers priced, against {before:.0%} last build"
+    return None
+
+
 def benchmark_gain(prices: PriceBook, cost: float,
                    start_date: str, end_date: str | None) -> float | None:
     """What the same cost basis would have gained in the benchmark over the same window.
@@ -385,7 +412,10 @@ def main() -> None:
                         help=f"Trailing performance window in years, measured on the "
                              f"transaction date (default {PERFORMANCE_WINDOW_YEARS})")
     parser.add_argument("--limit", type=int, default=None,
-                        help="Only process the first N PTRs (for quick testing)")
+                        help=f"Only process the first N PTRs, for quick testing; writes "
+                             f"{SAMPLE_NAME} instead of the real leaderboard")
+    parser.add_argument("--force", action="store_true",
+                        help="Publish even if prices look incomplete")
     parser.add_argument("--no-cache", action="store_true",
                         help="Re-fetch and re-extract every PDF instead of reading the "
                              "cached text under cache/ptr_text")
@@ -466,9 +496,15 @@ def main() -> None:
                        end=(now.date() + timedelta(days=1)).isoformat())
     priced = sum(1 for t in tickers if t in prices)
     print(f"Priced {priced}/{len(tickers)} ticker(s) from {start}.", file=sys.stderr)
-    if BENCHMARK_TICKER not in prices:
-        print(f"warning: {BENCHMARK_TICKER} did not price; returns will carry no "
-              f"benchmark comparison", file=sys.stderr)
+    output_path = OUTPUT_PATH.with_name(SAMPLE_NAME) if args.limit else OUTPUT_PATH
+    # A sample is too small for its priced share to mean anything, and nothing reads it.
+    problem = None if args.limit else price_problem(
+        BENCHMARK_TICKER in prices, priced, len(tickers), output_path)
+    if problem and not args.force:
+        sys.exit(f"Not writing {output_path}: {problem}. The previous one is unchanged; "
+                 f"rerun later, or pass --force to publish anyway.")
+    if problem:
+        print(f"warning: {problem}; publishing anyway (--force)", file=sys.stderr)
 
     leaderboard = []
     for key, member in meta.items():
@@ -511,7 +547,7 @@ def main() -> None:
         reverse=True,
     )
 
-    OUTPUT_PATH.write_text(json.dumps({
+    write_json(output_path, {
         "generated_at": now.isoformat(),
         "window_years": args.window_years,
         "window_start": window_start.date().isoformat(),
@@ -547,8 +583,10 @@ def main() -> None:
             "the same holding windows, dollar-weighted the same way."
         ),
         "members": leaderboard,
-    }, indent=2))
-    print(f"Wrote leaderboard for {len(leaderboard)} member(s) to {OUTPUT_PATH}", file=sys.stderr)
+    })
+    if not args.limit:
+        record_success("build_leaderboard")
+    print(f"Wrote leaderboard for {len(leaderboard)} member(s) to {output_path}", file=sys.stderr)
 
     ranked = [m for m in leaderboard if m["ranked"]]
     print(f"\nTop 10 of {len(ranked)} ranked member(s) by estimated alpha vs "
@@ -556,8 +594,10 @@ def main() -> None:
     for m in ranked[:10]:
         alpha = m["alpha_pct_estimate"]
         alpha_label = f"{alpha:+7.2f}%" if alpha is not None else "      —"
+        bench = m["benchmark_return_pct_estimate"]
+        bench_label = f"{bench:+.2f}%" if bench is not None else "—"
         print(f"  {alpha_label} alpha  ({m['return_pct_estimate']:+.2f}% vs "
-              f"{m['benchmark_return_pct_estimate']:+.2f}% {BENCHMARK_TICKER})  "
+              f"{bench_label} {BENCHMARK_TICKER})  "
               f"{m['member']} ({m['state_dist']})  "
               f"gain=${m['total_gain_estimate']:,.0f} on ~${m['invested_total_estimate']:,.0f} "
               f"({m['priced_trades']} priced trades)")

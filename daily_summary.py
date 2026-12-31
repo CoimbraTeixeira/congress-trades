@@ -35,6 +35,7 @@ from house_disclosures import (
     scanned_page_count,
     trade_transactions,
 )
+from job_health import record_success
 from monitor_common import (
     DEFAULT_BASELINE_WINDOW_DAYS,
     LEADERBOARD_PATH,
@@ -308,6 +309,8 @@ def main() -> None:
     # a manual run alongside the scheduled one would otherwise post twice.
     with run_lock("daily_summary"):
         run(args)
+        if not args.dry_run:
+            record_success("daily_summary")
 
 
 def run(args) -> None:

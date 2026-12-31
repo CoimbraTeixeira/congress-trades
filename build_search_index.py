@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from house_disclosures import parse_date
+from job_health import record_success
 from monitor_common import LEADERBOARD_PATH, display_name
 from search_common import (EMBED_DIM, INDEX_PATH, META_PATH, METRIC, POSITIONS, TICKERS,
                            embed_documents, open_client, truncate_bytes)
@@ -314,6 +315,7 @@ def main() -> None:
 
     print(f"indexed {len(trows)} tickers and {len(prows)} positions into "
           f"{INDEX_PATH.name} (dim={EMBED_DIM}, {METRIC})")
+    record_success("build_search_index")
 
 
 def parse_date_stamp(value) -> int:

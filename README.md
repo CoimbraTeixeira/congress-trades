@@ -40,6 +40,7 @@ the `core.hooksPath` line above is required once per clone. Bypass a false posit
 |---|---|
 | `house_disclosures.py` | Shared library: fetch the index, pull a PTR PDF (cached as text), parse its transaction table, key a filer's identity |
 | `monitor_common.py` | Shared monitor plumbing: webhook config, seen-DocID state, Discord delivery |
+| `job_health.py` | Records each job's last success; the hourly monitors post to Discord when one is overdue |
 | `congress_monitor.py` | Alerts on **every** new PTR filing containing a stock trade |
 | `build_leaderboard.py` | Estimates per-member returns and alpha vs SPY over the last 3 years → `leaderboard.json` |
 | `build_watchlist.py` | Picks who to watch: the top 10 still-active members, plus watched ones still in the top 15 → `watchlist.json` |
@@ -421,6 +422,20 @@ that no longer exists; if the search deps are not installed, drop that one comma
 monitors simply run without theme lines. The rebuild writes to a staging store and swaps it
 into place only on success, so a failure leaves the previous index serving rather than
 deleting it and failing before the replacement is written.
+
+## When a job stops working
+
+Every scheduled script stamps its last success under `state/health/`. The two hourly
+monitors check all the stamps before their own work and post one Discord warning when a
+job is overdue: 6 hours for the monitors, 30 for the digest and the rebuild steps. Each
+outage is reported once; the next success re-arms it. Because the two check each other, a
+monitor that crashes on every run is still reported. A machine that is off or offline
+cannot post, so that gap is reported by the first run after it returns.
+
+`build_leaderboard.py` exits without writing when prices look incomplete: the benchmark is
+missing, or the share of tickers that priced fell more than 5 points since the last build.
+The previous leaderboard stays in use and the chain stops there. `--force` publishes
+anyway. A `--limit N` test run writes `leaderboard.sample.json`, never the real file.
 
 ## Running against fakes
 

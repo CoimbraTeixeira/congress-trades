@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1064,6 +1065,24 @@ class SendDiscordMessageTest(unittest.TestCase):
                 send_discord_message("https://hook", "hi")
         for call in slept.call_args_list:
             self.assertLessEqual(call[0][0], MAX_RETRY_SLEEP)
+
+    def test_a_failure_never_carries_the_webhook(self):
+        # requests names the full URL on an HTTP error, only the path on a connection one.
+        url = "https://discord.com/api/webhooks/123/SECRET"
+        gone = requests.Response()
+        gone.status_code, gone.url = 404, url
+        refused = requests.ConnectionError(
+            "HTTPSConnectionPool(host='discord.com', port=443): Max retries exceeded "
+            "with url: /api/webhooks/123/SECRET (Caused by timeout)")
+        for expected, post in ((requests.HTTPError, mock.Mock(return_value=gone)),
+                               (requests.ConnectionError, mock.Mock(side_effect=refused))):
+            with self.subTest(expected.__name__), \
+                    mock.patch.object(monitor_common.requests, "post", post):
+                with self.assertRaises(expected) as caught:
+                    send_discord_message(url, "hi")
+                logged = "".join(traceback.format_exception(caught.exception))
+                self.assertNotIn("SECRET", logged)
+                self.assertIn("/api/webhooks/<redacted>", logged)
 
 
 if __name__ == "__main__":
