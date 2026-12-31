@@ -400,7 +400,7 @@ def main() -> None:
     window_end = now.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
     index_years = performance_index_years(now, args.window_years)
 
-    rows = fetch_index_years(index_years)
+    rows = fetch_index_years(index_years, now)
     ptr_rows = [r for r in rows if r.get("FilingType") == PTR_FILING_TYPE]
     if args.limit:
         ptr_rows = ptr_rows[:args.limit]

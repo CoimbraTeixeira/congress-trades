@@ -6,6 +6,7 @@ general congress_monitor.py (which alerts on every new PTR, any type)."""
 import argparse
 import json
 import sys
+import traceback
 from datetime import datetime, timezone
 
 import requests
@@ -90,6 +91,8 @@ def theme_note(index, member: dict, buys: list[dict]) -> str | None:
         return (f"🧭 New direction — nothing in this member's {len(held)} existing "
                 f"position(s) resembles {escape_markdown(ticker)}")
     theme = index.label([ticker, like])
+    if theme is None:  # similar businesses, but no industry or sector they share
+        return None
     return (f"🧭 More {escape_markdown(theme)} — {escape_markdown(ticker)} sits "
             f"alongside their existing {escape_markdown(like)}")
 
@@ -205,7 +208,7 @@ def run(args) -> None:
     webhook_url = None if args.dry_run else load_webhook_url()
     now = datetime.now(timezone.utc)
 
-    rows = fetch_index_years(index_years(now))
+    rows = fetch_index_years(index_years(now), now)
     watched_rows = sorted(
         (r for r in rows
          if r.get("FilingType") == PTR_FILING_TYPE and member_key(r) in watched_by_key),
@@ -274,8 +277,9 @@ def run(args) -> None:
 
         pages = scanned_page_count(pdf_text)
         if pages:
-            message = build_scanned_message(member, row, pages, len(watched_by_key))
-            if not deliver(message, doc_id, webhook_url, args):
+            if not deliver(lambda: build_scanned_message(member, row, pages,
+                                                         len(watched_by_key)),
+                           doc_id, webhook_url, args):
                 continue
             scanned += 1
             state.pending.pop(doc_id, None)
@@ -295,10 +299,10 @@ def run(args) -> None:
                     print(f"{doc_id}: PDF still unreadable, announced "
                           f"{state.pending[doc_id]} — waiting")
                 continue
-            message = (build_landed_message(member, row, len(watched_by_key))
-                       if action == PDF_ANNOUNCE
-                       else build_message(member, row, [], len(watched_by_key), index))
-            if not deliver(message, doc_id, webhook_url, args):
+            if not deliver(lambda: build_landed_message(member, row, len(watched_by_key))
+                           if action == PDF_ANNOUNCE
+                           else build_message(member, row, [], len(watched_by_key), index),
+                           doc_id, webhook_url, args):
                 continue
             if action == PDF_ANNOUNCE:
                 announced += 1
@@ -317,8 +321,9 @@ def run(args) -> None:
         # why they are watched.
         buys = purchases if args.all_assets else equity_transactions(purchases)
         if buys:
-            message = build_message(member, row, buys, len(watched_by_key), index)
-            if not deliver(message, doc_id, webhook_url, args):
+            if not deliver(lambda: build_message(member, row, buys, len(watched_by_key),
+                                                 index),
+                           doc_id, webhook_url, args):
                 continue
             sent += 1
         state.seen.add(doc_id)
@@ -332,8 +337,15 @@ def run(args) -> None:
         + (f" {backlog} deferred." if backlog else ""))
 
 
-def deliver(message: str, doc_id: str, webhook_url: str | None, args) -> bool:
-    """Post one alert. False means the caller must not record the filing as handled."""
+def deliver(build, doc_id: str, webhook_url: str | None, args) -> bool:
+    """Build and post one alert. False means the caller must not record the filing as handled."""
+    try:
+        message = build()
+    except Exception:
+        # One filing that cannot be rendered must not stop the ones queued behind it.
+        print(f"Failed to build the alert for {doc_id}; will retry next run:", file=sys.stderr)
+        traceback.print_exc()
+        return False
     if args.verbose or args.dry_run:
         print(message)
         print("---")
