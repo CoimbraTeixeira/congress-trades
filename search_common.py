@@ -4,9 +4,9 @@ Lite client, and the read-only theme helpers the monitors use.
 
 Two collections, because they answer different questions:
 
-  `tickers`    one row per distinct symbol (~500), vector = the company's business
+  `tickers`    one row per distinct symbol (~1,100), vector = the company's business
                description. This is the only collection that costs an embedding.
-  `positions`  one row per member+ticker (~730), scalar facts (gain/amount/dates) plus a
+  `positions`  one row per member+ticker (~3,100), scalar facts (gain/amount/dates) plus a
                *copy* of its ticker's vector, so a filtered vector search still works.
 
 Embedding the business description rather than a rendered sentence is what makes the

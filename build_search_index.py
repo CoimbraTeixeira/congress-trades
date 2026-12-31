@@ -20,7 +20,7 @@ compress into a narrow band, and the dollar figures are exactly what a text embe
 cannot represent. Embedding the company's *business description* instead means "clean
 energy" retrieves Enphase for what it does, while the dollar figures stay scalar columns
 for `--min-gain` to filter on. It also cuts the embedding work to one vector per symbol
-(~500) rather than one per member+ticker pair (~730).
+(~1,100) rather than one per member+ticker pair (~3,100).
 
 Numeric superlatives ("biggest winning trade") are still not a vector-search problem --
 use `search_trades.py --top` for those.
