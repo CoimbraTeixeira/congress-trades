@@ -42,7 +42,7 @@ the `core.hooksPath` line above is required once per clone. Bypass a false posit
 | `monitor_common.py` | Shared monitor plumbing: webhook config, seen-DocID state, Discord delivery |
 | `congress_monitor.py` | Alerts on **every** new PTR filing containing a stock trade |
 | `build_leaderboard.py` | Estimates per-member returns and alpha vs SPY over the last 3 years → `leaderboard.json` |
-| `build_watchlist.py` | Snapshots the top-N ranked members → `watchlist.json` |
+| `build_watchlist.py` | Picks who to watch: the top 10 still-active members, plus watched ones still in the top 15 → `watchlist.json` |
 | `watchlist_monitor.py` | Alerts only when a watchlist member files a **purchase**, with a theme note when the index is built |
 | `daily_summary.py` | One consolidated daily digest of the top-N's trades, buys and sells, incl. themed roll-ups |
 | `build_dashboard.py` | Renders `leaderboard.json` → self-contained `dashboard.html` |
@@ -101,8 +101,8 @@ leaderboard's own metric, see *Reading the numbers* — but the line leads with 
 return, since that is what a reader asks about, and keeps the index beside it because
 +73% means little until you know SPY did +26% over the same holdings. Only members who
 clear the leaderboard's `--min-trades`/`--min-invested` thresholds can qualify, so one
-lucky trade never earns the flag. The 10 match `build_watchlist.py`'s default, so 🏆 marks
-exactly the members the watchlist monitor watches. A missing or unreadable
+lucky trade never earns the flag. 🏆 is the plain top 10; the watchlist
+starts from it but can differ (see *Who is on the watchlist*). A missing or unreadable
 `leaderboard.json` drops the line, never the alert.
 
 ## Stocks only
@@ -329,9 +329,21 @@ in the old one and a monitor reading only `datetime.now().year` goes blind to it
 moment the calendar rolls over. The new year's archive returns 404 until the Clerk creates
 it; during those 60 days that is read as "no filings yet" rather than as a failure.
 
+## Who is on the watchlist
+
+A member **joins** on reaching the top 10 (`--top`) and **stays** until they fall below
+15th (`--keep-rank`, default `--top` + 5), so the list holds 10 to 15 people. Ranks near
+the cutoff swap on a day's price moves, and each swap costs alerts: whoever drops off goes
+unwatched, and whoever returns has their older filings baselined away.
+
+Only members with a PTR in the **last 365 days** (`--active-days`) are considered, and
+ranks are counted among them. A good record from someone who has stopped filing can never
+produce an alert, so it should not hold a slot. The date is `last_filed` in
+`leaderboard.json`; scanned paper filings count.
+
 ## Why an alert might not fire
 
-Alert volume is dominated by the watchlist filter — ten members out of the ~125 who file,
+Alert volume is dominated by the watchlist filter — 10 to 15 members out of the ~125 who file,
 buys only — so a few a week is the expected rate, not a fault. The things that were
 silently costing alerts, and what they do now:
 

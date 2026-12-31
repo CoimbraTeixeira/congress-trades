@@ -38,9 +38,9 @@ CONFIG_PATH = Path(os.environ.get("MONITOR_CONFIG")
 # config still can't send alerts anywhere but Discord or this machine.
 LOOPBACK_WEBHOOK_HOSTS = {"127.0.0.1", "localhost"}
 
-# How many of the best-ranked members an alert calls out as top performers. Matches
-# build_watchlist.py's default, so the 🏆 marks exactly the members watchlist_monitor
-# watches -- one meaning for the mark, wherever it appears.
+# How many of the best-ranked members an alert calls out as top performers. This is the
+# plain ranking. The watchlist starts from the same number but skips members who have
+# stopped filing and keeps ones who slipped a few places, so the two sets can differ.
 TOP_PERFORMERS = 10
 
 # A run that would post more than this many alerts is almost certainly a state-file
